@@ -8,6 +8,7 @@ const router = express.Router();
 const { getPool, getPlanPool, sql } = require('../db');
 const { requireBearer } = require('../middleware/bearer');
 const esc = require('./escalamientos-api');
+const { etiquetaFlujo } = require('./flujo-envio'); // solo la etiqueta (función pura, no consulta SAP)
 // Regla de seguridad: este módulo NUNCA consulta [server-sql] (SAP/Lisa) con SQL propio.
 // Todo lo que viene de SAP o Lisa sale de los SP de sql/Planificacion_04_SP_Lectura.sql,
 // acotados a un documento, un cuadro o una lista de máximo 10 documentos.
@@ -59,6 +60,15 @@ function requireCentro(req, res, next) {
     }
     req.centro = c;
     next();
+}
+
+// Flujo de entrega de una fila del snapshot (columnas de sql/Planificacion_02_Backlog.sql):
+// OV → su forma de envío y, si se surte con un TR ligado a su anticipo, el tramo (p. ej. "HUB→Z5 · Ruta desde Z5").
+// TR → la forma de envío de la OV dueña del anticipo ("HUB→Z5 · Cliente retira en Z5"); null si es resurtido.
+function flujoDeFila(x, almacenCentro) {
+    if (x.Tipo === 'OV') return etiquetaFlujo(x.FormaEnvioCodigo, x.FormaEnvio, x.TrasladoTR ? { origen: x.TrasladoOrigen, destino: x.TrasladoDestino } : null);
+    if (x.Tipo === 'TR' && x.OVVinculada) return etiquetaFlujo(x.OVFormaEnvioCodigo, x.OVFormaEnvio, { origen: almacenCentro, destino: x.AlmacenDestino });
+    return null;
 }
 
 function fechaValida(s) { return /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')); }
@@ -250,7 +260,7 @@ router.get('/documentos/:doc', requireCentro, async (req, res) => {
         if (!snap && !cuadrosApp.length && !escalamientos.length) return res.status(404).json({ error: `El documento ${num} no está en el backlog sin cuadro ni en ningún cuadro del app (centro ${req.centro.codigo}). Si es nuevo, entra en el próximo corte (15 min).` });
         const tipo = snap ? snap.Tipo : (cuadrosApp[0] ? cuadrosApp[0].Tipo : null);
         const vivo = cuadrosApp.find(c => ['Pendiente', 'Iniciado'].includes(c.Estado) && !c.NoDespachada);
-        const backlog = snap ? Object.assign({}, snap, { Corte: snap.CorteTxt }) : null; if (backlog) delete backlog.CorteTxt;
+        const backlog = snap ? Object.assign({}, snap, { Corte: snap.CorteTxt, Flujo: flujoDeFila(snap, req.centro.codigo) }) : null; if (backlog) delete backlog.CorteTxt;
         return res.json({ tipo, situacion: snap ? `sin cuadro (${snap.Categoria})` : vivo ? `en cuadro ${vivo.Cuadro} (${vivo.Estado})` : 'estuvo en cuadros ya finalizados o fue removido',
             backlog, cuadrosApp, escalamientos, bultosCapturados,
             nota: 'Fase 1: sin consulta en vivo a SAP/Lisa. El avance de picking está en cuadrosApp.KgPorPickear; PickeadoLisa/EntregadoLisa vienen del snapshot.' });
@@ -399,12 +409,13 @@ async function validarPlan(pool, centro, body) {
             const in1 = inList(r1, 'd', unicos, sql.VarChar(20));
             const s = await r1.query(`
                 SELECT Tipo, Documento, Cliente, AlmacenDestino, DestinoNombre, Kg, LineasSinStock, Categoria, Modalidad, PickeadoLisa,
-                       CONVERT(varchar(10), EscalamientoFecha, 23) AS EscalamientoFecha, CONVERT(varchar(10), FechaEntrega, 23) AS FechaEntrega
+                       CONVERT(varchar(10), EscalamientoFecha, 23) AS EscalamientoFecha, CONVERT(varchar(10), FechaEntrega, 23) AS FechaEntrega,
+                       FormaEnvioCodigo, FormaEnvio, TrasladoTR, TrasladoOrigen, TrasladoDestino, OVVinculada, OVFormaEnvioCodigo, OVFormaEnvio
                 FROM PlanBacklogSnapshot WHERE ID_Centro = @c AND Documento IN (${in1});
                 SELECT LTRIM(RTRIM(m.OV_Number)) AS Documento, p.RouteNumber, p.Estado
                 FROM OrderPickingManagement m JOIN OrderRoutePlan p ON p.ID_RoutePlan = m.ID_RoutePlan
                 WHERE p.ID_Centro = @c AND p.Estado IN ('Pendiente','Iniciado') AND ISNULL(m.NoDespachada,0) = 0 AND LTRIM(RTRIM(m.OV_Number)) IN (${in1})`);
-            s.recordsets[0].forEach(d => { info[d.Documento] = { ...d, origen: 'backlog' }; });
+            s.recordsets[0].forEach(d => { info[d.Documento] = { ...d, Flujo: flujoDeFila(d, centro.codigo), origen: 'backlog' }; });
             const vivos = {};
             s.recordsets[1].forEach(v => { (vivos[v.Documento] = vivos[v.Documento] || []).push(v); });
             const faltan = unicos.filter(d => !info[d]);
@@ -431,6 +442,8 @@ async function validarPlan(pool, centro, body) {
                     if (x.Categoria === 'paqueteria') aviso(donde, 'paqueteria', `${d} es paquetería (forma de envío 71): va en el cuadro de paquetería del día`);
                     if (x.LineasSinStock > 0) aviso(donde, 'sin_stock', `${d} tiene ${x.LineasSinStock} línea(s) sin existencia en ${centro.codigo}`);
                     if (x.PickeadoLisa) aviso(donde, 'ya_pickeado', `${d} ya está pickeado en Lisa (solo falta cargarlo)`);
+                    if (x.Tipo === 'TR' && x.OVVinculada && x.OVFormaEnvioCodigo === -9) aviso(donde, 'tr_ov_cancelada', `${d} está ligado a la OV ${x.OVVinculada}, que está cancelada en SAP: confirma con ventas si el traslado sigue vigente (la OV que la reemplace puede no tener anticipo)`);
+                    if (x.Tipo === 'TR' && x.OVVinculada && x.OVFormaEnvioCodigo === 1) aviso(donde, 'tr_cliente_retira', `${d} surte la OV ${x.OVVinculada}, que el cliente retira en ${x.DestinoNombre || x.AlmacenDestino}: el TR tiene que llegar a ese almacén, no va directo al cliente`);
                 }
             }
         }
@@ -452,7 +465,7 @@ async function validarPlan(pool, centro, body) {
             }
             const esPlataforma = kg > 0 && kgTR * 2 >= kg;
             if (esPlataforma && ds.some(d => d.Tipo === 'OV')) aviso(donde, 'cliente_en_plataforma', `Lleva OV de clientes en una plataforma de tiendas: ${ds.filter(d => d.Tipo === 'OV').map(d => d.Documento).join(', ')}`);
-            return { donde, camion: camionTipo, kg, capacidadKg: cam ? cam.CapacidadKg : null, paradas: paradas.size, maxParadas: cam ? cam.MaxParadas : null, rmas, documentos: ds.map(d => ({ Documento: d.Documento, Tipo: d.Tipo, Kg: d.Kg, parada: d.Tipo === '?' ? null : paradaDe(d) })) };
+            return { donde, camion: camionTipo, kg, capacidadKg: cam ? cam.CapacidadKg : null, paradas: paradas.size, maxParadas: cam ? cam.MaxParadas : null, rmas, documentos: ds.map(d => ({ Documento: d.Documento, Tipo: d.Tipo, Kg: d.Kg, parada: d.Tipo === '?' ? null : paradaDe(d), Flujo: d.Flujo || null })) };
         };
         for (const c of nuevos) {
             const tipo = c.camion ? String(c.camion).toUpperCase().replace(/\s/g, '') : camionDe(c.nombre);
@@ -553,22 +566,27 @@ router.get('/backlog', requireCentro, async (req, res) => {
         if (req.query.incluir_no_aplica !== 'true') filtros.push(`Categoria NOT LIKE 'no_aplica%'`);
         if (req.query.categoria) { r.input('cat', sql.VarChar(30), String(req.query.categoria)); filtros.push('Categoria = @cat'); }
         if (['OV', 'TR', 'RMA'].includes(String(req.query.tipo || '').toUpperCase())) { r.input('tipo', sql.VarChar(5), req.query.tipo.toUpperCase()); filtros.push('Tipo = @tipo'); }
+        // TR por la forma de envío de su OV (1 cliente retira, 22 ruta…) y por almacén destino (01 = Zona 5)
+        if (/^\d+$/.test(String(req.query.forma_envio_ov || ''))) { r.input('feov', sql.Int, parseInt(req.query.forma_envio_ov)); filtros.push(`Tipo = 'TR' AND OVFormaEnvioCodigo = @feov`); }
+        if (/^\w{1,10}$/.test(String(req.query.destino || ''))) { r.input('dest', sql.VarChar(10), String(req.query.destino)); filtros.push('AlmacenDestino = @dest'); }
         const q = await r.query(`
             SELECT TOP 1 Corte, Filas, DuracionMs, Error FROM PlanBacklogCorte WHERE ID_Centro = @c ORDER BY ID_Corte DESC;
             SELECT Categoria, Tipo, COUNT(*) AS Documentos, SUM(Kg) AS Kg FROM PlanBacklogSnapshot WHERE ID_Centro = @c GROUP BY Categoria, Tipo ORDER BY Categoria, Tipo;
             SELECT Tipo, Documento, CONVERT(varchar(10), FechaDoc, 23) AS FechaDoc, CONVERT(varchar(10), FechaEntrega, 23) AS FechaEntrega,
                    FormaEnvioCodigo, FormaEnvio, Cliente, AlmacenDestino, DestinoNombre, Municipio, Direccion, Comentario, Kg, LineasSinStock,
                    Sucursal, Modalidad, TrOperadoLisa, PickeadoLisa, EntregadoLisa, UltimoCuadroApp, UltimoCuadroEstado, NoDespachada,
-                   CONVERT(varchar(10), EscalamientoFecha, 23) AS EscalamientoFecha, Categoria
+                   CONVERT(varchar(10), EscalamientoFecha, 23) AS EscalamientoFecha, Categoria,
+                   TrasladoTR, TrasladoOrigen, TrasladoDestino, OVVinculada, OVFormaEnvioCodigo, OVFormaEnvio
             FROM PlanBacklogSnapshot WHERE ID_Centro = @c ${filtros.length ? 'AND ' + filtros.join(' AND ') : ''}
             ORDER BY CASE WHEN EscalamientoFecha IS NULL THEN 1 ELSE 0 END, EscalamientoFecha, FechaEntrega, FechaDoc`);
         const corte = q.recordsets[0][0] || null;
-        const docs = q.recordsets[2].map(d => ({ ...d, TrOperadoLisa: !!d.TrOperadoLisa, PickeadoLisa: !!d.PickeadoLisa, EntregadoLisa: !!d.EntregadoLisa, NoDespachada: !!d.NoDespachada }));
+        const docs = q.recordsets[2].map(d => ({ ...d, Flujo: flujoDeFila(d, req.centro.codigo), TrOperadoLisa: !!d.TrOperadoLisa, PickeadoLisa: !!d.PickeadoLisa, EntregadoLisa: !!d.EntregadoLisa, NoDespachada: !!d.NoDespachada }));
         if (!corte) return res.status(503).json({ error: 'Todavía no hay un corte del backlog para este centro' });
         const edadMin = Math.round((Date.now() - new Date(corte.Corte).getTime()) / 60000);
         res.json({
             centro: req.centro.id, corte: corte.Corte, edadMinutos: edadMin, corteAtrasado: edadMin > 30, errorUltimoCorte: corte.Error || null,
             resumen: q.recordsets[1], documentos: docs,
+            flujo: 'Flujo = cómo llega al cliente. OV: su forma de envío y, si se surte con un TR ligado a su anticipo, el tramo ("HUB→Z5 · Ruta desde Z5"). TR: la forma de envío de la OV dueña del anticipo (OVVinculada): "HUB→Z5 · Cliente retira en Z5" = el cliente recoge en Zona 5; "HUB→Z5 · Ruta desde Z5" = sale en ruta desde Zona 5; "· OV cancelada" (OVFormaEnvioCodigo -9) = la OV del anticipo está cancelada. TR sin OVVinculada = sin anticipo ligado (normalmente resurtido de tienda).',
             categorias: { nuevo: 'sin cuadro, por planificar', rezago: 'estuvo en un cuadro del app y ya no está en SAP', paqueteria: 'forma de envío 71, va en su cuadro de paquetería', exportacion: 'expo', no_aplica_cliente_retira: 'forma de envío 1, no se rutea', no_aplica_tr_operado_lisa: 'TR ya despachado en Lisa con saldo abierto en SAP: cerrar en SAP' }
         });
     } catch (e) { fallo(res, e, 'Error al leer el backlog'); }

@@ -102,6 +102,11 @@
         .detalle-box { padding: 0.6rem 1rem 0.9rem; }
         .detalle-box table { box-shadow: none; font-size: 0.76rem; }
         .detalle-box thead th { background: #555; }
+        .flujo { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 0.72rem; font-weight: 600; white-space: nowrap; background: #eceff1; color: #37474f; }
+        .flujo.retira { background: #fff3e0; color: #e65100; }
+        .flujo.ruta { background: #e3f2fd; color: #0d47a1; }
+        .flujo.cancelada { background: #ffebee; color: #b71c1c; }
+        .flujo .tramo { font-weight: 800; }
         .loading, .empty { text-align: center; color: #999; padding: 2.5rem; }
 
         .print-only { display: none; }
@@ -549,14 +554,16 @@
                     : '/api/despacho/rutas/' + cuadro + '/documentos';
                 const docs = await (await fetch(url)).json();
                 if (!docs.length) { box.innerHTML = '<div style="color:#999;font-size:0.75rem;padding:0.3rem">Sin documentos.</div>'; return; }
+                const flujo = await cargarFlujo(docs);
                 box.innerHTML = `
                     <table><thead><tr>
-                        <th>Documento</th><th>Tipo</th><th>Cliente / Destino</th><th class="r">Líneas</th><th class="r">Unidades</th><th class="r">Peso (kg)</th><th>Operario</th><th>Estado</th>
+                        <th>Documento</th><th>Tipo</th><th>Cliente / Destino</th><th>Entrega</th><th class="r">Líneas</th><th class="r">Unidades</th><th class="r">Peso (kg)</th><th>Operario</th><th>Estado</th>
                     </tr></thead><tbody>
                     ${docs.map(d => `<tr${d.NoDespachada ? ' style="color:#8a6d3b"' : ''}>
                         <td><b>${esc(d.OV_Number)}</b></td>
                         <td>${esc(d.DocType || '')}</td>
                         <td>${esc(d.Cliente || '—')}</td>
+                        <td>${flujoHtml(flujoDe(flujo, d))}</td>
                         <td class="r">${num(d.TotalLineas ?? d.TotalProductos ?? '')}</td>
                         <td class="r">${num(d.TotalUnidades ?? '')}</td>
                         <td class="r">${d.NoDespachada ? '—' : num(Math.round(d.PesoTotal || 0))}</td>
@@ -567,6 +574,34 @@
             } catch (e) {
                 box.innerHTML = '<div style="color:#c62828;font-size:0.75rem;padding:0.3rem">Error al cargar documentos.</div>';
             }
+        }
+
+        // Flujo de entrega (forma de envío de la OV y traslado HUB→Z5 ligado a su anticipo).
+        const esTraslado = t => t === 'TR' || t === 'RESURTIDO';
+        async function cargarFlujo(docs) {
+            const ov = [...new Set(docs.filter(d => d.DocType === 'OV').map(d => String(d.OV_Number).trim()))];
+            const tr = [...new Set(docs.filter(d => esTraslado(d.DocType)).map(d => String(d.OV_Number).trim()))];
+            if (!ov.length && !tr.length) return { ov: {}, tr: {} };
+            try {
+                const r = await fetch('/api/reportes/plan-despachos/flujo?ov=' + encodeURIComponent(ov.join(',')) + '&tr=' + encodeURIComponent(tr.join(',')));
+                return r.ok ? await r.json() : { ov: {}, tr: {} };
+            } catch (e) { return { ov: {}, tr: {} }; }
+        }
+        function flujoDe(flujo, d) {
+            const k = String(parseInt(d.OV_Number));
+            const f = d.DocType === 'OV' ? flujo.ov[k] : esTraslado(d.DocType) ? flujo.tr[k] : null;
+            if (!f) return null;
+            return { Flujo: f.Flujo, FormaEnvioCodigo: f.FormaEnvioCodigo,
+                     detalle: d.DocType === 'OV' ? (f.Traslados && f.Traslados[0] ? 'TR ' + f.Traslados[0].TR + ' (' + f.Traslados[0].Estado.toLowerCase() + ')' : '')
+                                                 : (f.OVVinculada ? 'OV ' + f.OVVinculada : '') };
+        }
+        // f: { Flujo, FormaEnvioCodigo, detalle }
+        function flujoHtml(f) {
+            if (!f || !f.Flujo) return '<span style="color:#bbb">—</span>';
+            const cls = f.FormaEnvioCodigo === 1 ? 'retira' : f.FormaEnvioCodigo === 22 ? 'ruta' : f.FormaEnvioCodigo === -9 ? 'cancelada' : '';
+            const partes = String(f.Flujo).split(' · ');
+            const txt = partes.length > 1 ? `<span class="tramo">${esc(partes[0])}</span> · ${esc(partes.slice(1).join(' · '))}` : esc(f.Flujo);
+            return `<span style="white-space:nowrap"><span class="flujo ${cls}" title="${esc(f.detalle || '')}">${txt}</span>${f.detalle ? ` <small style="color:#888">${esc(f.detalle)}</small>` : ''}</span>`;
         }
 
         // Imprimir: carga la sección 3 (detalle de documentos por cuadro) y luego imprime
@@ -592,15 +627,16 @@
             det.cuadros.forEach(c => {
                 html += `<div style="font-weight:700;margin:0.7rem 0 0.2rem;font-size:0.85rem">Cuadro ${esc(c.Cuadro)} — ${esc(c.Ruta || '')}${c.Prioridad != null ? ' (Prioridad ' + c.Prioridad + ')' : ''}</div>`;
                 html += `<table class="det3"><thead><tr>
-                    <th>Documento</th><th>Tipo</th><th>Cliente / Destino</th><th>Asesor</th>
+                    <th>Documento</th><th>Tipo</th><th>Cliente / Destino</th><th>Entrega</th><th>Asesor</th>
                     <th class="r">Peso (kg)</th></tr></thead><tbody>`;
                 c.docs.forEach(d => {
                     const nd = d.NoDespachada;
+                    const det = d.TrasladoTR ? 'TR ' + d.TrasladoTR : (d.OVVinculada ? 'OV ' + d.OVVinculada : '');
                     html += `<tr${nd ? ' style="color:#8a6d3b"' : ''}><td>${esc(d.OV_Number)}${nd ? ' · <b>NO DESPACHADA</b>' : ''}</td><td>${esc(d.DocType)}</td>
-                        <td>${esc(d.Cliente || '')}</td><td>${esc(d.Asesor || '')}</td>
+                        <td>${esc(d.Cliente || '')}</td><td>${flujoHtml({ Flujo: d.Flujo, FormaEnvioCodigo: d.FormaEnvioCodigo, detalle: det })}</td><td>${esc(d.Asesor || '')}</td>
                         <td class="r">${nd ? '—' : num(Math.round(d.PesoKg || 0))}</td></tr>`;
                 });
-                html += `<tr class="total-row"><td colspan="4">Subtotal (${c.docs.length})</td>
+                html += `<tr class="total-row"><td colspan="5">Subtotal (${c.docs.length})</td>
                     <td class="r">${num(Math.round(c.subtotalPeso))}</td></tr>`;
                 html += '</tbody></table>';
             });

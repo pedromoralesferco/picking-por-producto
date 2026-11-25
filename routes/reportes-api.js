@@ -7,7 +7,10 @@
 const express = require('express');
 const { getPool, sql } = require('../db');
 const { getSapDb } = require('../config/paises');
+const { getFlujoEnvio, MAX_DOCS: MAX_DOCS_FLUJO } = require('./flujo-envio');
 const router = express.Router();
+
+const esTraslado = (docType) => ['TR', 'RESURTIDO'].includes(docType);
 
 // Acceso al módulo: reportes | reportes_operativo | Admin
 function requireReportes(req, res, next) {
@@ -335,6 +338,10 @@ router.get('/plan-despachos/detalle', requireReportes, async (req, res) => {
 
         const info = await getDocInfoSAP(pool, pais, docs.filter(d => d.DocType === 'OV').map(d => d.OV_Number));
         const dest = await getTrDestinoSAP(pool, pais, docs.filter(d => d.DocType === 'TR').map(d => d.OV_Number));
+        const flujo = await getFlujoEnvio(pool, pais, {
+            ovs: docs.filter(d => d.DocType === 'OV').map(d => d.OV_Number),
+            trs: docs.filter(d => esTraslado(d.DocType)).map(d => d.OV_Number)
+        });
 
         const map = new Map();
         for (const d of docs) {
@@ -347,7 +354,10 @@ router.get('/plan-despachos/detalle', requireReportes, async (req, res) => {
             const monto = d.DocType === 'OV' ? (i.monto != null ? Number(i.monto) : null) : null;
             const peso = Number(d.PesoKg) || 0;
             const noDesp = !!d.NoDespachada;
-            g.docs.push({ OV_Number: d.OV_Number, DocType: d.DocType, Cliente: cliente, Asesor: i.asesor || '', PesoKg: peso, Monto: monto, NoDespachada: noDesp });
+            const f = (d.DocType === 'OV' ? flujo.ov : esTraslado(d.DocType) ? flujo.tr : {})[String(parseInt(d.OV_Number))] || {};
+            g.docs.push({ OV_Number: d.OV_Number, DocType: d.DocType, Cliente: cliente, Asesor: i.asesor || '', PesoKg: peso, Monto: monto, NoDespachada: noDesp,
+                          Flujo: f.Flujo || null, FormaEnvioCodigo: f.FormaEnvioCodigo ?? null, OVVinculada: f.OVVinculada || null,
+                          TrasladoTR: f.Traslados && f.Traslados[0] ? f.Traslados[0].TR : null });
             // Las no despachadas no suman al cuadro (van en otro cuadro).
             if (!noDesp) { g.subtotalPeso += peso; g.subtotalMonto += (monto || 0); }
         }
@@ -355,6 +365,21 @@ router.get('/plan-despachos/detalle', requireReportes, async (req, res) => {
     } catch (err) {
         console.error('GET /api/reportes/plan-despachos/detalle error:', err);
         res.status(500).json({ error: 'Error al obtener el detalle' });
+    }
+});
+
+// GET /api/reportes/plan-despachos/flujo?ov=1,2&tr=3,4 — forma de envío y traslado HUB→Z5
+// de los documentos que el tablero muestra al abrir un cuadro (ver routes/flujo-envio.js).
+router.get('/plan-despachos/flujo', requireReportes, async (req, res) => {
+    try {
+        const u = req.session.user;
+        const lista = (v) => String(v || '').split(',').map(s => s.trim()).filter(Boolean);
+        const ovs = lista(req.query.ov), trs = lista(req.query.tr);
+        if (ovs.length + trs.length > MAX_DOCS_FLUJO) return res.status(400).json({ error: `Máximo ${MAX_DOCS_FLUJO} documentos` });
+        res.json(await getFlujoEnvio(getPool(), u.selectedPais || 'GT', { ovs, trs }));
+    } catch (err) {
+        console.error('GET /api/reportes/plan-despachos/flujo error:', err);
+        res.status(500).json({ error: 'Error al leer el flujo de entrega' });
     }
 });
 

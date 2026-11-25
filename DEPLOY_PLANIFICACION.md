@@ -192,3 +192,19 @@ Comprobación externa (desde fuera de la red):
 | `backlog` 503 "no hay un corte" | El job no ha corrido o falló | `SELECT TOP 5 * FROM PlanBacklogCorte ORDER BY ID_Corte DESC` (columna `Error`) |
 | `estado_staging` 503 | Faltan `PLAN_STAGING_URL/KEY` | `.env` del app |
 | `crear_cuadros` aplica pero `errorRobot` no es null | Faltan `UIPATH_*` o el token falló | `.env` del app; el staging ya quedó cargado, se puede relanzar con `lanzar_robot_rutas` |
+
+---
+
+## Actualización: flujo de entrega HUB→Z5 (forma de envío + traslado ligado al anticipo)
+
+Muestra si un documento es **cliente retira** (forma de envío 1) o **ruta** (22) y si se surte con un traslado **138 (HUB) → 01 (Zona 5)**. La solicitud de traslado se liga al anticipo de la OV, no a la OV: `ORDR ←(DPI1.BaseType=17)— ODPI ←(OWTQ.U_Anticipo = ODPI.DocEntry)— OWTQ`.
+
+**Orden obligatorio** (el app nuevo lee columnas que crea el script):
+
+1. **BD** — volver a correr `sql/Planificacion_02_Backlog.sql` (idempotente): agrega 6 columnas a `PlanBacklogSnapshot` (`TrasladoTR`, `TrasladoOrigen`, `TrasladoDestino`, `OVVinculada`, `OVFormaEnvioCodigo`, `OVFormaEnvio`) y recrea `SP_MCP_BacklogSinCuadro`. Comprobar: `EXEC dbo.SP_MCP_BacklogSinCuadro @ID_Centro = 3;` y `SELECT TOP 10 Documento, AlmacenDestino, OVVinculada, OVFormaEnvio FROM PlanBacklogSnapshot WHERE ID_Centro = 3 AND Tipo = 'TR' AND OVVinculada IS NOT NULL;`
+2. **App de Picking** — archivos: `routes/flujo-envio.js` (nuevo), `routes/reportes-api.js`, `routes/planificacion-api.js`, `public/plan-despachos.html`. Luego `pm2 restart picking` y Ctrl+Shift+R.
+3. **Servicio MCP** — `src/index.js` (descripciones de herramientas, versión 0.3.0) y `pm2 restart` del proceso del MCP.
+
+Qué cambia:
+- **Plan de Despachos**: columna **Entrega** en el detalle de cada cuadro y en el PDF ("HUB→Z5 · Cliente retira en Z5", "HUB→Z5 · Ruta desde Z5", "Ruta"…), con el TR o la OV ligada. Endpoint nuevo `GET /api/reportes/plan-despachos/flujo?ov=…&tr=…`.
+- **API del MCP**: `backlog` y `documentos` devuelven `Flujo` y las columnas nuevas; `backlog` acepta `forma_envio_ov` (1/22) y `destino` (p. ej. `01`); `validar-plan` devuelve `Flujo` por documento y el aviso `tr_cliente_retira`.
