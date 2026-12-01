@@ -93,19 +93,19 @@ Notas:
 
 ## 6. Reglas que Claude valida automáticamente
 
-- Peso dentro de la capacidad del camión y número máximo de paradas. Cada centro tiene sus camiones:
+- Peso dentro de la capacidad del camión y número máximo de paradas. La carga útil es el 95 % de la capacidad nominal. Cada centro tiene sus camiones:
 
 | Camión | HUB: carga / paradas | Zona 5: carga / paradas | Toto: carga / paradas |
 |---|---|---|---|
-| 1.5T | — | 1.4 t / 6 | 1.4 t / 14 |
-| 3.5T | 3.3 t / 5 | 3.3 t / 7 | 3.3 t / 10 |
-| 5T | 4.8 t / 5 | 4.8 t / 6 | 4.8 t / 9 |
+| 1.5T | — | 1.425 t / 6 | 1.425 t / 14 |
+| 3.5T | 3.325 t / 5 | 3.325 t / 7 | 3.325 t / 10 |
+| 5T | 4.75 t / 5 | 4.75 t / 6 | 4.75 t / 9 |
 | 6T | — | 5.7 t / 5 | — |
 | 8T | — | 7.6 t / 9 | 7.6 t / 10 |
 | 10T | 9.5 t / 3 | 9.5 t / 16 | 9.5 t / 8 |
-| 12T | 11.5 t / 3 | 11.5 t / 5 | 11.5 t / 6 |
-| 15T | 14 t / 3 | — | 14 t / 8 |
-| 22T | 21 t / 1 cliente | 21 t / 19 | 21 t / 5 |
+| 12T | 11.4 t / 3 | 11.4 t / 5 | 11.4 t / 6 |
+| 15T | 14.25 t / 3 | — | 14.25 t / 8 |
+| 22T | 20.9 t / 1 cliente | 20.9 t / 19 | 20.9 t / 5 |
 
   En Zona 5 y Toto las paradas salen de cómo se armaron los cuadros en SAP los últimos 60 días. Si un límite no cuadra con la operación, avisa a BI y se ajusta.
 - Documento que ya está en otro cuadro, que ya no está en el backlog o que ya se mandó a crear en las últimas 24 h → error.

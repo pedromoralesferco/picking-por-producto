@@ -28,28 +28,28 @@ DECLARE @toto INT = (SELECT ID_Centro FROM dbo.CentroDistribucion WHERE Pais = '
 IF @z5 IS NULL OR @toto IS NULL BEGIN RAISERROR('No encontré Zona 5 (GT/01) o Toto (GT/67) en CentroDistribucion', 16, 1); RETURN; END
 
 -- Camiones: los tamaños que cada almacén usó en SAP en los últimos 60 días. Carga útil con el
--- mismo criterio que el HUB (~95 % de la nominal). Máximo de paradas = percentil 90 de paradas
+-- 95 % exacto de la nominal (mismo criterio que el HUB). Máximo de paradas = percentil 90 de paradas
 -- (clientes distintos / tiendas destino) por cuadro de ese tamaño en ese almacén, mínimo 5.
 -- Ningún camión limitado a un solo cliente. VALORES INICIALES: confirmarlos con cada CEDI.
 --                                                                   p90 paradas Z5 | Toto
 DECLARE @cam TABLE (Centro INT, Tipo VARCHAR(10), Kg INT, Paradas INT);
 INSERT INTO @cam VALUES
-    (@z5,   '1.5T',  1400,  6),   --  6 (352 cuadros)
-    (@z5,   '3.5T',  3300,  7),   --  7 (316)
-    (@z5,   '5T',    4800,  6),   --  6 (108)
+    (@z5,   '1.5T',  1425,  6),   --  6 (352 cuadros)
+    (@z5,   '3.5T',  3325,  7),   --  7 (316)
+    (@z5,   '5T',    4750,  6),   --  6 (108)
     (@z5,   '6T',    5700,  5),   --  2 (3)
     (@z5,   '8T',    7600,  9),   --  9 (26)
     (@z5,   '10T',   9500, 16),   -- 16 (47)
-    (@z5,   '12T',  11500,  5),   --  4 (12)
-    (@z5,   '22T',  21000, 19),   -- 19 (7)
-    (@toto, '1.5T',  1400, 14),   -- 14 (29)
-    (@toto, '3.5T',  3300, 10),   -- 10 (89)
-    (@toto, '5T',    4800,  9),   --  9 (158)
+    (@z5,   '12T',  11400,  5),   --  4 (12)
+    (@z5,   '22T',  20900, 19),   -- 19 (7)
+    (@toto, '1.5T',  1425, 14),   -- 14 (29)
+    (@toto, '3.5T',  3325, 10),   -- 10 (89)
+    (@toto, '5T',    4750,  9),   --  9 (158)
     (@toto, '8T',    7600, 10),   -- 10 (113)
     (@toto, '10T',   9500,  8),   --  8 (61)
-    (@toto, '12T',  11500,  6),   --  6 (69)
-    (@toto, '15T',  14000,  8),   --  8 (20)
-    (@toto, '22T',  21000,  5);   --  3 (2)
+    (@toto, '12T',  11400,  6),   --  6 (69)
+    (@toto, '15T',  14250,  8),   --  8 (20)
+    (@toto, '22T',  20900,  5);   --  3 (2)
 INSERT INTO dbo.ConfigCamion (ID_Centro, Tipo, CapacidadKg, MaxParadas, SoloClienteUnico)
 SELECT c.Centro, c.Tipo, c.Kg, c.Paradas, 0 FROM @cam c
 WHERE NOT EXISTS (SELECT 1 FROM dbo.ConfigCamion k WHERE k.ID_Centro = c.Centro AND k.Tipo = c.Tipo);
