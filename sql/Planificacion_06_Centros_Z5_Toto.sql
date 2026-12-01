@@ -7,7 +7,7 @@
 --   edición de cuadros siguen solo en el HUB (ConfigPlanDiario), porque Zona 5 pickea en modo por
 --   producto (RoutePlan) y Toto no tiene cuadros en el app.
 -- El snapshot del backlog (server.js, cada 15 min) corre para todo centro con ConfigCamion o ConfigPlanDiario:
---   Zona 5 tarda ~2 min y Toto ~1 min (medido el 1-dic-2026), además del HUB.
+--   ~2 s por centro con el SP de Planificacion_02 actualizado (correrlo antes que este script).
 --
 -- CEDI Toto no existía en CentroDistribucion. Se crea como GT / '67' / Modo 'order':
 --   * El '67' también es Nejapa (SV). Todo lo que busca centros lo hace por ID o por Pais+Codigo

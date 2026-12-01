@@ -222,11 +222,11 @@ El alcance lo decide la configuración: un centro con `ConfigPlanDiario` es **co
 **Orden** (el app nuevo funciona igual sin el script; el script sin el app nuevo hace que el snapshot de Zona 5 y Toto **no** corra, porque el job viejo solo lee `ConfigPlanDiario`):
 
 1. **App de Picking** — archivos: `middleware/bearer.js`, `routes/planificacion-api.js`, `routes/planificacion-escritura.js`, `server.js`. Luego `pm2 restart picking`.
-2. **BD** — correr `sql/Planificacion_06_Centros_Z5_Toto.sql` (idempotente). Crea el centro **CEDI Toto** (`GT` / `67` / modo `order`) y los camiones de Zona 5 y Toto. Al final muestra la tabla de centros con su alcance: Zona 5 y Toto deben decir `backlog`, el HUB `completo`.
+2. **BD** — primero volver a correr `sql/Planificacion_02_Backlog.sql` (idempotente; recrea `SP_MCP_BacklogSinCuadro` con la consulta a Lisa filtrada del lado de Lisa: el corte pasa de ~35-100 s a ~2 s en el HUB y de ~125 s a ~2 s en Zona 5, mismo resultado). Comprobar: `EXEC dbo.SP_MCP_BacklogSinCuadro @ID_Centro = 3;` debe terminar en segundos. Luego correr `sql/Planificacion_06_Centros_Z5_Toto.sql` (idempotente). Crea el centro **CEDI Toto** (`GT` / `67` / modo `order`) y los camiones de Zona 5 y Toto. Al final muestra la tabla de centros con su alcance: Zona 5 y Toto deben decir `backlog`, el HUB `completo`.
 3. **Servicio MCP** — `src/index.js` (versión 0.4.0, commit de la rama `centros-z5-toto` de `ferco-planificacion-mcp`) y `pm2 restart planificacion-mcp`.
 4. **Usuarios** — en Admin → Usuarios, a cada planificador de Zona 5 / Toto: correo de Microsoft, casilla **Planificación con Claude**, **Priorización** si va a crear cuadros, y su centro (**.001 CEDI Zona 5** o **.067 CEDI Toto**).
 
-Comprobar (unos 5 min después del reinicio, el job arranca a los 20 s y Zona 5 tarda ~2 min, Toto ~1 min):
+Comprobar (1 min después del reinicio; el job arranca a los 20 s y cada centro tarda ~2 s):
 
 ```sql
 SELECT TOP 6 c.Nombre, k.Corte, k.Filas, k.DuracionMs, k.Error
@@ -237,7 +237,7 @@ ORDER BY k.ID_Corte DESC;
 En Claude: "¿Quién soy en el conector de planificación?" debe listar cada centro con su alcance, y "backlog sin cuadro de Zona 5" debe responder con el corte reciente.
 
 Notas:
-- **Carga del servidor:** cada 15 min el job corre ahora 3 centros seguidos (~4 min en total, por linked server a SAP y Lisa).
+- **Carga del servidor:** cada 15 min el job corre 3 centros seguidos, ~2 s cada uno (antes solo el HUB tardaba ~35-100 s).
 - **Camiones:** los máximos de paradas salen del percentil 90 de los cuadros de cada almacén en SAP (60 días) y son **valores iniciales**. Se ajustan en `ConfigCamion` (efecto inmediato, sin reiniciar).
 - **Admin:** los usuarios Admin verán "CEDI Toto" en su selector de centro del app; su cola está vacía (ningún proceso ingesta cuadros de Toto al app).
 - **Nejapa (SV)** también es código 67; el conector no lo habilita y `crear_cuadros` rechaza cualquier centro fuera de Guatemala.
