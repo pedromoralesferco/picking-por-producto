@@ -208,3 +208,38 @@ Muestra si un documento es **cliente retira** (forma de envío 1) o **ruta** (22
 Qué cambia:
 - **Plan de Despachos**: columna **Entrega** en el detalle de cada cuadro y en el PDF ("HUB→Z5 · Cliente retira en Z5", "HUB→Z5 · Ruta desde Z5", "Ruta"…), con el TR o la OV ligada. Endpoint nuevo `GET /api/reportes/plan-despachos/flujo?ov=…&tr=…`.
 - **API del MCP**: `backlog` y `documentos` devuelven `Flujo` y las columnas nuevas; `backlog` acepta `forma_envio_ov` (1/22) y `destino` (p. ej. `01`); `validar-plan` devuelve `Flujo` por documento y el aviso `tr_cliente_retira`.
+
+---
+
+## Actualización: CEDI Zona 5 y CEDI Toto (alcance "backlog")
+
+Habilita el conector en **Zona 5 (01)** y **CEDI Toto (67)** para: backlog sin cuadro, detalle de documento, validar plan, crear cuadros (staging + robot), estado del staging y relanzar el robot. Cola, capacidad, orden del día, prioridades y edición de cuadros siguen **solo en el HUB**: Zona 5 pickea en modo por producto y Toto no tiene cuadros en el app.
+
+El alcance lo decide la configuración: un centro con `ConfigPlanDiario` es **completo** (HUB); uno con solo `ConfigCamion` es **backlog**; sin ninguna de las dos, el conector no lo habilita.
+
+**Antes de empezar:** confirmar que el servidor está en `5b782c0` (flujo de entrega, sección anterior). Esta actualización parte de ese commit.
+
+**Orden** (el app nuevo funciona igual sin el script; el script sin el app nuevo hace que el snapshot de Zona 5 y Toto **no** corra, porque el job viejo solo lee `ConfigPlanDiario`):
+
+1. **App de Picking** — archivos: `middleware/bearer.js`, `routes/planificacion-api.js`, `routes/planificacion-escritura.js`, `server.js`. Luego `pm2 restart picking`.
+2. **BD** — correr `sql/Planificacion_06_Centros_Z5_Toto.sql` (idempotente). Crea el centro **CEDI Toto** (`GT` / `67` / modo `order`) y los camiones de Zona 5 y Toto. Al final muestra la tabla de centros con su alcance: Zona 5 y Toto deben decir `backlog`, el HUB `completo`.
+3. **Servicio MCP** — `src/index.js` (versión 0.4.0, commit de la rama `centros-z5-toto` de `ferco-planificacion-mcp`) y `pm2 restart planificacion-mcp`.
+4. **Usuarios** — en Admin → Usuarios, a cada planificador de Zona 5 / Toto: correo de Microsoft, casilla **Planificación con Claude**, **Priorización** si va a crear cuadros, y su centro (**.001 CEDI Zona 5** o **.067 CEDI Toto**).
+
+Comprobar (unos 5 min después del reinicio, el job arranca a los 20 s y Zona 5 tarda ~2 min, Toto ~1 min):
+
+```sql
+SELECT TOP 6 c.Nombre, k.Corte, k.Filas, k.DuracionMs, k.Error
+FROM PlanBacklogCorte k JOIN CentroDistribucion c ON c.ID_Centro = k.ID_Centro
+ORDER BY k.ID_Corte DESC;
+```
+
+En Claude: "¿Quién soy en el conector de planificación?" debe listar cada centro con su alcance, y "backlog sin cuadro de Zona 5" debe responder con el corte reciente.
+
+Notas:
+- **Carga del servidor:** cada 15 min el job corre ahora 3 centros seguidos (~4 min en total, por linked server a SAP y Lisa).
+- **Camiones:** los máximos de paradas salen del percentil 90 de los cuadros de cada almacén en SAP (60 días) y son **valores iniciales**. Se ajustan en `ConfigCamion` (efecto inmediato, sin reiniciar).
+- **Admin:** los usuarios Admin verán "CEDI Toto" en su selector de centro del app; su cola está vacía (ningún proceso ingesta cuadros de Toto al app).
+- **Nejapa (SV)** también es código 67; el conector no lo habilita y `crear_cuadros` rechaza cualquier centro fuera de Guatemala.
+
+Reversa: volver a los 4 archivos de `5b782c0` y `pm2 restart picking`; en BD, `DELETE FROM ConfigCamion WHERE ID_Centro IN (<Zona 5>, <Toto>)` (sin camiones el centro queda "ninguno"; el centro Toto puede quedarse).
