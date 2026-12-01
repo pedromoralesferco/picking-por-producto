@@ -407,7 +407,7 @@ async function enviadosAlStaging(docs) {
     if (!base || !key || !docs.length) return { filas: [], error: null };
     try {
         const desde = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
-        const url = `${base}/rest/v1/rutas_staging?select=documento,ruta,estado,cuadro_docnum,created_at&documento=in.(${docs.map(encodeURIComponent).join(',')})&estado=neq.error&created_at=gte.${desde}&order=id.desc`;
+        const url = `${base}/rest/v1/rutas_staging?select=documento,ruta,estado,cuadro_docnum,created_at,completed_at&documento=in.(${docs.map(encodeURIComponent).join(',')})&estado=neq.error&created_at=gte.${desde}&order=id.desc`;
         const r = await fetch(url, { headers: { apikey: key, Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(8000) });
         if (!r.ok) return { filas: [], error: `staging HTTP ${r.status}` };
         return { filas: await r.json(), error: null };
@@ -465,12 +465,20 @@ async function validarPlan(pool, centro, body) {
             if (stg.error) aviso('plan', 'staging_no_disponible', `No pude revisar el staging de rutas (${stg.error}): confirma con estado_staging que ningún documento ya se haya enviado`);
             const enStaging = {};
             stg.filas.forEach(f => { if (!enStaging[f.documento]) enStaging[f.documento] = f; });
+            const corteSnap = stg.filas.length ? (await pool.request().input('c', sql.Int, centro.id).query(`SELECT TOP 1 Corte FROM PlanBacklogCorte WHERE ID_Centro = @c AND Error IS NULL ORDER BY ID_Corte DESC`)).recordset[0] : null;
             // Revisión por documento
             for (const d of unicos) {
                 const donde = vistos[d];
                 const x = info[d];
                 if (!x) continue; // ya reportado como fuera_del_backlog
-                if (enStaging[d]) { const f = enStaging[d]; err(donde, 'ya_enviado_staging', `${d} ya se mandó a crear en la ruta "${f.ruta}" (${f.estado}${f.cuadro_docnum ? ', cuadro ' + f.cuadro_docnum : ''}) hace menos de 24 h`); }
+                if (enStaging[d]) {
+                    // Pendiente, o creado después del último corte: el backlog todavía no lo refleja → duplicado.
+                    // Creado ANTES del corte y aun así en el backlog: el cuadro se canceló o quitó en SAP → solo aviso.
+                    const f = enStaging[d], txt = `${d} ya se mandó a crear en la ruta "${f.ruta}" (${f.estado}${f.cuadro_docnum ? ', cuadro ' + f.cuadro_docnum : ''}) hace menos de 24 h`;
+                    const fin = f.completed_at ? new Date(f.completed_at) : null;
+                    if (f.estado !== 'completado' || !fin || !corteSnap || fin > new Date(corteSnap.Corte)) err(donde, 'ya_enviado_staging', txt);
+                    else aviso(donde, 'ya_enviado_staging', `${txt}, pero sigue en el backlog: confirma que ese cuadro se canceló en SAP antes de planificarlo otra vez`);
+                }
                 if (vivos[d]) err(donde, 'ya_en_cuadro_vivo', `${d} ya está en el cuadro ${vivos[d].map(v => `${v.RouteNumber} (${v.Estado})`).join(', ')} del app`);
                 if (x.origen === 'sap') {
                     if (x.cuadrosSAP && x.cuadrosSAP.length) err(donde, 'ya_en_cuadro_sap', `${d} ya está en el cuadro ${x.cuadrosSAP.map(c => c.Cuadro).join(', ')} de SAP`);
