@@ -327,7 +327,7 @@ router.get('/sync', requireCentro, completo, async (req, res) => {
 });
 
 // Escalamientos abiertos con su estado derivado (Pendiente / Programado / Finalizado).
-router.get('/escalamientos', requireCentro, async (req, res) => {
+router.get('/escalamientos', requireCentro, completo, async (req, res) => {
     try {
         if (req.centro.id !== CENTRO_ESCALAMIENTOS) return res.json({ centro: req.centro.id, escalamientos: [] });
         const pool = await getPlanPool();
