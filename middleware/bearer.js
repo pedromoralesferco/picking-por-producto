@@ -42,6 +42,15 @@ async function emailDesdeUserinfo(token) {
     }
 }
 
+// Qué puede hacer el conector en cada centro (lo define la configuración, no el código):
+//  completo = tiene ConfigPlanDiario (cola, capacidad, orden del día, prioridades, edición). Hoy: HUB.
+//  backlog  = solo ConfigCamion: backlog sin cuadro, detalle de documento, validar y crear cuadros
+//             (staging + robot). Zona 5 (modo por producto) y CEDI Toto (sin cuadros en el app).
+//  ninguno  = el centro no está habilitado en el conector.
+const ALCANCE_SQL = `CASE WHEN EXISTS (SELECT 1 FROM ConfigPlanDiario d WHERE d.ID_Centro = c.ID_Centro) THEN 'completo'
+                          WHEN EXISTS (SELECT 1 FROM ConfigCamion k WHERE k.ID_Centro = c.ID_Centro) THEN 'backlog'
+                          ELSE 'ninguno' END`;
+
 async function cargarUsuario(email) {
     const pool = getPool();
     const u = await pool.request().input('email', sql.NVarChar, email).query(`
@@ -53,9 +62,9 @@ async function cargarUsuario(email) {
     const perm = await pool.request().input('id', sql.Int, user.ID_Usuario)
         .query(`SELECT Modulo FROM UsuarioPermiso WHERE ID_Usuario = @id`);
     const cen = esAdmin
-        ? await pool.request().query(`SELECT ID_Centro, Pais, Codigo FROM CentroDistribucion`)
+        ? await pool.request().query(`SELECT c.ID_Centro, c.Nombre, c.Pais, c.Codigo, ${ALCANCE_SQL} AS Alcance FROM CentroDistribucion c`)
         : await pool.request().input('id', sql.Int, user.ID_Usuario).query(`
-            SELECT c.ID_Centro, c.Pais, c.Codigo
+            SELECT c.ID_Centro, c.Nombre, c.Pais, c.Codigo, ${ALCANCE_SQL} AS Alcance
             FROM UsuarioCentro uc JOIN CentroDistribucion c ON c.ID_Centro = uc.ID_Centro
             WHERE uc.ID_Usuario = @id`);
     return {
@@ -65,7 +74,7 @@ async function cargarUsuario(email) {
         email: user.Email,
         rol: user.Rol,
         permisos: perm.recordset.map(r => r.Modulo),
-        centros: cen.recordset.map(r => ({ id: r.ID_Centro, pais: r.Pais || 'GT', codigo: r.Codigo }))
+        centros: cen.recordset.map(r => ({ id: r.ID_Centro, nombre: r.Nombre, pais: r.Pais || 'GT', codigo: r.Codigo, alcance: r.Alcance }))
     };
 }
 

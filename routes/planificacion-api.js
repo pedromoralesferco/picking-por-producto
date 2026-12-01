@@ -71,6 +71,27 @@ function flujoDeFila(x, almacenCentro) {
     return null;
 }
 
+// Alcance del conector en el centro (ver middleware/bearer.js). Sin esta guarda, un centro
+// sin cuadros en el app (Zona 5 en modo por producto, CEDI Toto) respondería con colas vacías.
+const FUNCIONES = {
+    completo: 'todas las funciones',
+    backlog: 'backlog_sin_cuadro, detalle_documento, validar_plan, crear_cuadros, estado_staging y lanzar_robot_rutas'
+};
+function requireAlcance(nivel) {
+    return (req, res, next) => {
+        const a = req.centro && req.centro.alcance;
+        if (a === 'completo' || (nivel === 'backlog' && a === 'backlog')) return next();
+        const nombre = (req.centro && (req.centro.nombre || req.centro.codigo)) || '?';
+        return res.status(501).json({
+            error: a === 'backlog'
+                ? `En ${nombre} el conector solo tiene ${FUNCIONES.backlog}. Esta función (cola, capacidad, orden del día, prioridades y edición de cuadros) por ahora es solo del HUB Escuintla.`
+                : `${nombre} no está habilitado en el conector de planificación.`,
+            alcance: a || 'ninguno'
+        });
+    };
+}
+const conBacklog = requireAlcance('backlog'), completo = requireAlcance('completo');
+
 function fechaValida(s) { return /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')); }
 function hoyStr() {
     const d = new Date();
@@ -165,11 +186,11 @@ async function leerConfig(pool, idCentro) {
 // Quién soy: nombre, rol y centros que puedo consultar.
 router.get('/yo', (req, res) => {
     const u = req.planUser;
-    res.json({ nombre: u.nombre, email: u.email, rol: u.rol, centros: u.centros });
+    res.json({ nombre: u.nombre, email: u.email, rol: u.rol, centros: u.centros.map(c => ({ ...c, funciones: FUNCIONES[c.alcance] || 'ninguna (centro no habilitado en el conector)' })) });
 });
 
 // Cola de cuadros Pendiente/Iniciado, en orden de prioridad.
-router.get('/cola', requireCentro, async (req, res) => {
+router.get('/cola', requireCentro, completo, async (req, res) => {
     try {
         const hasta = fechaValida(req.query.hasta) ? req.query.hasta : null;
         const sinFecha = req.query.sin_fecha !== 'false';
@@ -198,6 +219,7 @@ router.get('/cuadros/:numero', async (req, res) => {
         const cab = h.recordset.find(x => req.planUser.centros.some(c => c.id === x.ID_Centro));
         if (!cab) return res.status(404).json({ error: 'Cuadro no encontrado en tus centros' });
         req.centro = req.planUser.centros.find(c => c.id === cab.ID_Centro);
+        if (req.centro.alcance !== 'completo') return completo(req, res, () => {});
 
         const d = await pool.request().input('id', sql.Int, cab.ID_RoutePlan).query(`
             SELECT LTRIM(RTRIM(m.OV_Number)) AS Documento, m.DocType AS Tipo, m.ClienteNombre AS Cliente,
@@ -233,7 +255,7 @@ router.get('/cuadros/:numero', async (req, res) => {
 });
 
 // Detalle de un documento (OV, TR o RMA): estado en SAP, líneas y stock, cuadros, Lisa, escalamientos.
-router.get('/documentos/:doc', requireCentro, async (req, res) => {
+router.get('/documentos/:doc', requireCentro, conBacklog, async (req, res) => {
     try {
         const num = parseInt(String(req.params.doc).replace(/\D/g, ''));
         if (!num) return res.status(400).json({ error: 'Documento inválido' });
@@ -268,7 +290,7 @@ router.get('/documentos/:doc', requireCentro, async (req, res) => {
 });
 
 // Ritmo del piso: toneladas y cuadros finalizados por día.
-router.get('/ritmo', requireCentro, async (req, res) => {
+router.get('/ritmo', requireCentro, completo, async (req, res) => {
     try {
         const dias = Math.min(Math.max(parseInt(req.query.dias) || 7, 1), 60);
         const pool = await getPlanPool();
@@ -286,7 +308,7 @@ router.get('/ritmo', requireCentro, async (req, res) => {
 });
 
 // Estado del Sync de ediciones de cuadros hacia SAP.
-router.get('/sync', requireCentro, async (req, res) => {
+router.get('/sync', requireCentro, completo, async (req, res) => {
     try {
         const pool = await getPlanPool();
         const r = await pool.request().input('c', sql.Int, req.centro.id).query(`
@@ -326,7 +348,7 @@ router.get('/escalamientos', requireCentro, async (req, res) => {
 
 // Capacidad del día: toneladas por grupo contra el corte, hora estimada de cada cambio de grupo.
 // Incluye lo atrasado (fecha anterior aún pendiente). No escribe nada.
-router.get('/capacidad-dia', requireCentro, async (req, res) => {
+router.get('/capacidad-dia', requireCentro, completo, async (req, res) => {
     try {
         const fecha = fechaValida(req.query.fecha) ? req.query.fecha : hoyStr();
         const pool = await getPlanPool();
@@ -377,6 +399,21 @@ function paradaDe(d) {
 }
 // Valida una propuesta (cuadros nuevos y agregados) SIN escribir. Fase 1 'light': solo contra el
 // snapshot del backlog y el app; un documento que no esté en el snapshot se reporta, no se consulta SAP.
+// Documentos que ya se mandaron al staging de rutas en las últimas 24 h (pendientes o ya creados
+// en SAP). El snapshot del backlog se refresca cada 15 min: sin esto, un documento recién enviado
+// se podría planificar dos veces dentro de esa ventana. Si el staging no responde, solo avisa.
+async function enviadosAlStaging(docs) {
+    const base = (process.env.PLAN_STAGING_URL || '').replace(/\/$/, ''), key = process.env.PLAN_STAGING_KEY;
+    if (!base || !key || !docs.length) return { filas: [], error: null };
+    try {
+        const desde = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+        const url = `${base}/rest/v1/rutas_staging?select=documento,ruta,estado,cuadro_docnum,created_at&documento=in.(${docs.map(encodeURIComponent).join(',')})&estado=neq.error&created_at=gte.${desde}&order=id.desc`;
+        const r = await fetch(url, { headers: { apikey: key, Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(8000) });
+        if (!r.ok) return { filas: [], error: `staging HTTP ${r.status}` };
+        return { filas: await r.json(), error: null };
+    } catch (e) { return { filas: [], error: e.message }; }
+}
+
 async function validarPlan(pool, centro, body) {
     {
         const cuadrosNuevos = Array.isArray(body.cuadros) ? body.cuadros : [];
@@ -424,11 +461,16 @@ async function validarPlan(pool, centro, body) {
                 const corte = (await pool.request().input('c', sql.Int, centro.id).query(`SELECT TOP 1 CONVERT(varchar(16), Corte, 120) AS Corte FROM PlanBacklogCorte WHERE ID_Centro = @c AND Error IS NULL ORDER BY ID_Corte DESC`)).recordset[0];
                 for (const d of faltan) err(vistos[d], 'fuera_del_backlog', `${d} no está en el backlog sin cuadro (corte ${corte ? corte.Corte : 'sin corte'}): o ya tiene cuadro, no está en preparación, es de otro almacén, o es nuevo y entra en el próximo corte (15 min). Revísalo con detalle_documento`);
             }
+            const stg = await enviadosAlStaging(unicos);
+            if (stg.error) aviso('plan', 'staging_no_disponible', `No pude revisar el staging de rutas (${stg.error}): confirma con estado_staging que ningún documento ya se haya enviado`);
+            const enStaging = {};
+            stg.filas.forEach(f => { if (!enStaging[f.documento]) enStaging[f.documento] = f; });
             // Revisión por documento
             for (const d of unicos) {
                 const donde = vistos[d];
                 const x = info[d];
                 if (!x) continue; // ya reportado como fuera_del_backlog
+                if (enStaging[d]) { const f = enStaging[d]; err(donde, 'ya_enviado_staging', `${d} ya se mandó a crear en la ruta "${f.ruta}" (${f.estado}${f.cuadro_docnum ? ', cuadro ' + f.cuadro_docnum : ''}) hace menos de 24 h`); }
                 if (vivos[d]) err(donde, 'ya_en_cuadro_vivo', `${d} ya está en el cuadro ${vivos[d].map(v => `${v.RouteNumber} (${v.Estado})`).join(', ')} del app`);
                 if (x.origen === 'sap') {
                     if (x.cuadrosSAP && x.cuadrosSAP.length) err(donde, 'ya_en_cuadro_sap', `${d} ya está en el cuadro ${x.cuadrosSAP.map(c => c.Cuadro).join(', ')} de SAP`);
@@ -475,6 +517,10 @@ async function validarPlan(pool, centro, body) {
             if (det.rmas.length) err(c.donde, 'rma_en_cuadro_nuevo', `El robot no acepta RMA en cuadros nuevos (${det.rmas.join(', ')}): agrégalas por el app después de crear el cuadro`);
             detalle.push({ ...det, accion: 'nuevo', fecha: c.fecha || null });
         }
+        if (adds.length && centro.alcance !== 'completo') {
+            adds.forEach(a => err(a.donde, 'agregar_no_disponible', `En este centro el conector no agrega documentos a cuadros existentes (solo HUB Escuintla); hazlo en SAP`));
+            adds.length = 0;
+        }
         for (const a of adds) {
             const n = parseInt(a.cuadro);
             const h = n ? await pool.request().input('n', sql.Int, n).input('c', sql.Int, centro.id).query(`
@@ -494,7 +540,7 @@ async function validarPlan(pool, centro, body) {
         return { ok: errores.length === 0, errores, avisos, cuadros: detalle };
     }
 }
-router.post('/validar-plan', requireCentro, async (req, res) => {
+router.post('/validar-plan', requireCentro, conBacklog, async (req, res) => {
     try {
         if (!(Array.isArray(req.body.cuadros) && req.body.cuadros.length) && !(Array.isArray(req.body.agregados) && req.body.agregados.length)) return res.status(400).json({ error: 'Envía cuadros y/o agregados' });
         res.json(await validarPlan(await getPlanPool(), req.centro, req.body));
@@ -503,7 +549,7 @@ router.post('/validar-plan', requireCentro, async (req, res) => {
 
 // ── Orden del día propuesto (no escribe) ────────────────────────────────────
 // Grupos en el orden de ConfigPlanDiario; dentro: iniciados/ya pickeados → comprometidos → escalado más viejo → fecha más vieja.
-router.get('/orden-dia', requireCentro, async (req, res) => {
+router.get('/orden-dia', requireCentro, completo, async (req, res) => {
     try {
         const fecha = fechaValida(req.query.fecha) ? req.query.fecha : hoyStr();
         const pool = await getPlanPool();
@@ -558,7 +604,7 @@ router.get('/orden-dia', requireCentro, async (req, res) => {
 
 // Backlog sin cuadro (snapshot de SP_MCP_BacklogSinCuadro, refrescado cada 15 min por el job del app).
 // Por defecto excluye lo que no se planifica (cliente retira, TR ya operados en Lisa).
-router.get('/backlog', requireCentro, async (req, res) => {
+router.get('/backlog', requireCentro, conBacklog, async (req, res) => {
     try {
         const pool = await getPlanPool();
         const r = pool.request().input('c', sql.Int, req.centro.id);
@@ -593,7 +639,7 @@ router.get('/backlog', requireCentro, async (req, res) => {
 });
 
 // Estado del staging de rutas (Supabase rutas_staging): lotes recientes y lo pendiente para el robot.
-router.get('/staging', requireCentro, async (req, res) => {
+router.get('/staging', requireCentro, conBacklog, async (req, res) => {
     try {
         const base = (process.env.PLAN_STAGING_URL || '').replace(/\/$/, '');
         const key = process.env.PLAN_STAGING_KEY;
@@ -624,6 +670,6 @@ router.get('/staging', requireCentro, async (req, res) => {
 });
 
 // Escrituras (dos pasos: vista previa + confirmar). Ver routes/planificacion-escritura.js
-require('./planificacion-escritura')(router, { requireCentro, fechaValida, camionDe, leerConfig, validarPlan, fallo, inList });
+require('./planificacion-escritura')(router, { requireCentro, fechaValida, camionDe, leerConfig, validarPlan, fallo, inList, conBacklog, completo });
 
 module.exports = router;

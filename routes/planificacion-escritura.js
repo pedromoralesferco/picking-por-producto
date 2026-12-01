@@ -71,7 +71,7 @@ async function lanzarRobotRutas() {
 }
 
 module.exports = function montar(router, h) {
-    const { requireCentro, fechaValida, camionDe, leerConfig, validarPlan, fallo } = h;
+    const { requireCentro, fechaValida, camionDe, leerConfig, validarPlan, fallo, conBacklog, completo } = h;
 
     // Esquema común de dos pasos
     function dosPasos(herramienta, params, req, res, vistaPrevia, aplicar) {
@@ -118,7 +118,7 @@ module.exports = function montar(router, h) {
     }
 
     // ── Agregar documentos a un cuadro existente ────────────────────────────
-    router.post('/cuadros/:numero/agregar', requireCentro, requireEscritura, async (req, res) => {
+    router.post('/cuadros/:numero/agregar', requireCentro, completo, requireEscritura, async (req, res) => {
         try {
             const n = parseInt(req.params.numero);
             const docs = normalizarDocs(req.body.documentos);
@@ -142,7 +142,7 @@ module.exports = function montar(router, h) {
     });
 
     // ── Quitar documentos de un cuadro (eliminar, mover a otro cuadro o a complemento nuevo) ──
-    router.post('/cuadros/:numero/quitar', requireCentro, requireEscritura, async (req, res) => {
+    router.post('/cuadros/:numero/quitar', requireCentro, completo, requireEscritura, async (req, res) => {
         try {
             const n = parseInt(req.params.numero);
             const docs = normalizarDocs(req.body.documentos);
@@ -179,10 +179,13 @@ module.exports = function montar(router, h) {
     });
 
     // ── Crear cuadros nuevos: staging (Supabase) + robot de importación ────────
-    router.post('/cuadros', requireCentro, requireEscritura, async (req, res) => {
+    router.post('/cuadros', requireCentro, conBacklog, requireEscritura, async (req, res) => {
         try {
             const cuadros = Array.isArray(req.body.cuadros) ? req.body.cuadros : [];
             if (!cuadros.length) return res.status(400).json({ error: 'Envía la lista de cuadros' });
+            // El robot de rutas crea en la base de Guatemala (sboferco) y el staging solo lleva el
+            // código del almacén: '67' de El Salvador (Nejapa) caería en CEDI Toto.
+            if (req.centro.pais !== 'GT') return res.status(501).json({ error: 'Crear cuadros por el conector solo está disponible para centros de Guatemala' });
             const base = (process.env.PLAN_STAGING_URL || '').replace(/\/$/, ''), key = process.env.PLAN_STAGING_KEY;
             if (!base || !key) return res.status(503).json({ error: 'Staging no configurado en el app (PLAN_STAGING_URL / PLAN_STAGING_KEY)' });
             const pool = await getPlanPool();
@@ -214,13 +217,13 @@ module.exports = function montar(router, h) {
                 if (!r.ok) throw new Error(`Supabase ${r.status}: ${(await r.text()).slice(0, 200)}`);
                 let robot = null, errorRobot = null;
                 if (params.lanzar_robot) { try { robot = await lanzarRobotRutas(); } catch (e) { errorRobot = e.message; } }
-                res.json({ paso: 'aplicado', archivo, lotes, filasInsertadas: filas.length, robot, errorRobot, siguiente: 'Revisar con estado_staging que cada lote quede "completado" y con cola_cuadros que el cuadro aparezca en el app' });
+                res.json({ paso: 'aplicado', archivo, lotes, filasInsertadas: filas.length, robot, errorRobot, siguiente: req.centro.alcance === 'completo' ? 'Revisar con estado_staging que cada lote quede "completado" y con cola_cuadros que el cuadro aparezca en el app' : 'Revisar con estado_staging que cada lote quede "completado" (con su número de cuadro de SAP); los documentos salen del backlog en el siguiente corte (15 min)' });
             });
         } catch (e) { fallo(res, e, 'Error al crear cuadros'); }
     });
 
     // ── Relanzar el robot de importación (p. ej. tras limpiar el staging) ──────
-    router.post('/robot/importar-rutas', requireCentro, requireEscritura, async (req, res) => {
+    router.post('/robot/importar-rutas', requireCentro, conBacklog, requireEscritura, async (req, res) => {
         try {
             const params = { accion: 'lanzar_robot_rutas' };
             return dosPasos('lanzar_robot', params, req, res, { nota: 'Lanza Planificacion_SAP_Z5Locales: procesa TODO lo pendiente del staging (todos los equipos). Revisa estado_staging antes.' }, async () => {
@@ -231,7 +234,7 @@ module.exports = function montar(router, h) {
     });
 
     // ── Prioridad y fecha de un cuadro (con candado: hay que decir lo que se vio) ──
-    router.post('/cuadros/:numero/prioridad', requireCentro, requireEscritura, async (req, res) => {
+    router.post('/cuadros/:numero/prioridad', requireCentro, completo, requireEscritura, async (req, res) => {
         try {
             const n = parseInt(req.params.numero);
             const prioridad = req.body.prioridad != null ? parseInt(req.body.prioridad) : null;
@@ -287,7 +290,7 @@ module.exports = function montar(router, h) {
     });
 
     // ── Comprometida (motivo obligatorio) ──────────────────────────────────────
-    router.post('/cuadros/:numero/comprometida', requireCentro, requireEscritura, async (req, res) => {
+    router.post('/cuadros/:numero/comprometida', requireCentro, completo, requireEscritura, async (req, res) => {
         try {
             const n = parseInt(req.params.numero);
             const valor = !!req.body.comprometida;
