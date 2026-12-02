@@ -393,6 +393,9 @@ router.get('/capacidad-dia', requireCentro, completo, async (req, res) => {
 
 // ── Validación de un plan (no escribe) ──────────────────────────────────────
 // body: { centro, cuadros: [{ nombre, fecha, camion?, documentos: [...] }], agregados: [{ cuadro, documentos: [...] }] }
+// Tiendas que salen en cuadro directo (sin otras paradas) y en un camión fijo, por almacén destino del TR.
+// Barillas: pedido de Dirección de Operaciones (Luis Arenas, 2-dic-2026), directo en 12T, sin agrupar con Huehuetenango.
+const DESTINOS_DIRECTOS = { '63': { nombre: 'Barillas', camion: '12T' } };
 function paradaDe(d) {
     if (d.Tipo === 'TR') return (d.DestinoNombre || d.AlmacenDestino || d.Cliente || '').trim() || '(sin destino)';
     return (d.Cliente || '').trim() || '(sin cliente)';
@@ -512,6 +515,12 @@ async function validarPlan(pool, centro, body) {
                 if (kg > cam.CapacidadKg) err(donde, 'sobrecupo', `${(kg / 1000).toFixed(1)} T supera la carga útil de ${camionTipo} (${(cam.CapacidadKg / 1000).toFixed(1)} T)`);
                 if (paradas.size > cam.MaxParadas) err(donde, 'exceso_paradas', `${paradas.size} paradas; el ${camionTipo} admite ${cam.MaxParadas}`);
                 if (cam.SoloClienteUnico && paradas.size > 1) err(donde, 'camion_grande_multi_parada', `${camionTipo} solo para un cliente o una plataforma de tienda; tiene ${paradas.size} paradas`);
+            }
+            const directos = new Set(ds.filter(d => d.Tipo === 'TR' && DESTINOS_DIRECTOS[String(d.AlmacenDestino || '').trim()]).map(d => String(d.AlmacenDestino).trim()));
+            for (const alm of directos) {
+                const regla = DESTINOS_DIRECTOS[alm];
+                if (paradas.size > 1) err(donde, 'destino_directo', `${regla.nombre} sale en cuadro directo: no se agrupa con otras paradas (este cuadro tiene ${paradas.size}: ${[...paradas].join(', ')})`);
+                if (camionTipo !== regla.camion) err(donde, 'destino_camion', `${regla.nombre} sale en ${regla.camion}; este cuadro usa ${camionTipo || '(sin camión)'}`);
             }
             const esPlataforma = kg > 0 && kgTR * 2 >= kg;
             if (esPlataforma && ds.some(d => d.Tipo === 'OV')) aviso(donde, 'cliente_en_plataforma', `Lleva OV de clientes en una plataforma de tiendas: ${ds.filter(d => d.Tipo === 'OV').map(d => d.Documento).join(', ')}`);

@@ -110,6 +110,7 @@ Notas:
   En Zona 5 y Toto las paradas salen de cómo se armaron los cuadros en SAP los últimos 60 días. Si un límite no cuadra con la operación, avisa a BI y se ajusta.
 - Documento que ya está en otro cuadro, que ya no está en el backlog o que ya se mandó a crear en las últimas 24 h → error.
 - RMA en un cuadro nuevo y casos especiales de TR → advertencia.
+- **Barillas va directo:** sale solo, sin otras paradas (no se agrupa con Huehuetenango), y en camión de **12T**. Si no cabe en uno, se arma otro cuadro de 12T solo para Barillas. Si el plan no lo cumple → error.
 - Corte diario del HUB: **360 t**, ritmo de **18 t/h** desde las **06:00**, en este orden: tiendas → exhibiciones → última milla.
 
 ---
