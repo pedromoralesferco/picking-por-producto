@@ -127,17 +127,27 @@ LEFT JOIN {db}.dbo.OITM i WITH (NOLOCK) ON i.ItemCode=l.U_NWR_ItemNo LEFT JOIN {
 WHERE s.status=-3 AND s.createDate>=DATEADD(day,-365,GETDATE()) AND l.U_NWR_ItemNo IS NOT NULL AND l.U_NWR_Qty_RMA-ISNULL(sh.Qty,0)>0 AND NOT EXISTS (SELECT 1 FROM C WHERE C.doc=CAST(s.callID AS varchar(20)))
 GROUP BY s.callID,s.createDate,s.custmrName,o.U_SF_MUNI,CAST(ISNULL(o.Address2,'''') AS nvarchar(400)),CAST(ISNULL(s.subject,'''') AS nvarchar(400)),o.U_SUCURSAL';
         SET @q = REPLACE(REPLACE(REPLACE(@q, '{db}', @db), '{lisa}', @lisa), '{whs}', @whs);
-        DECLARE @sql NVARCHAR(MAX) = N'SELECT * FROM OPENQUERY([SERVER-SQL], ''' + REPLACE(@q, '''', '''''') + ''')';
-        INSERT INTO #d EXEC sp_executesql @sql;
+        DECLARE @sql0 NVARCHAR(MAX) = N'SELECT * FROM OPENQUERY([SERVER-SQL], ''' + REPLACE(@q, '''', '''''') + ''')';
+        INSERT INTO #d EXEC sp_executesql @sql0;
 
         -- ── 2) Lisa: picks y entregas (últimos 90 días)
+        -- La lista de documentos va DENTRO del OPENQUERY (lotes de 400: el texto de OPENQUERY admite 8 KB).
+        -- Antes era `DocNumSAP IN (SELECT DocNum FROM #d)` por linked server: SQL traía los 90 días de
+        -- transacciones de Lisa y filtraba aquí (HUB ~35-100 s, Zona 5 ~125 s). Así tarda < 0.1 s, mismo resultado.
         CREATE TABLE #lisa (Doc INT PRIMARY KEY, Picks INT, Entregas INT);
-        SET @sql = N'SELECT t.DocNumSAP, SUM(CASE WHEN t.TransactionType IN (''PI'',''PIREQ'') THEN 1 ELSE 0 END), SUM(CASE WHEN t.TransactionType IN (''DL'',''REQDEL'') THEN 1 ELSE 0 END)
-            FROM [server-sql].' + QUOTENAME(@lisa) + N'.dbo.InventoryTransactionLog t WITH (NOLOCK)
-            WHERE t.TransactionType IN (''PI'',''PIREQ'',''DL'',''REQDEL'') AND t.DateTimeTransaction >= DATEADD(day,-90,GETDATE())
-              AND t.DocNumSAP IN (SELECT DocNum FROM #d)
-            GROUP BY t.DocNumSAP';
-        INSERT INTO #lisa EXEC sp_executesql @sql;
+        SELECT DISTINCT DocNum, (DENSE_RANK() OVER (ORDER BY DocNum) - 1) / 400 AS lote INTO #ld FROM #d;
+        DECLARE @lote INT = 0, @docs NVARCHAR(MAX), @ql NVARCHAR(MAX), @sql NVARCHAR(MAX);
+        WHILE EXISTS (SELECT 1 FROM #ld WHERE lote = @lote)
+        BEGIN
+            SET @docs = STUFF((SELECT ',' + CAST(DocNum AS varchar(12)) FROM #ld WHERE lote = @lote FOR XML PATH('')), 1, 1, '');
+            SET @ql = N'SELECT t.DocNumSAP, SUM(CASE WHEN t.TransactionType IN (''PI'',''PIREQ'') THEN 1 ELSE 0 END) p, SUM(CASE WHEN t.TransactionType IN (''DL'',''REQDEL'') THEN 1 ELSE 0 END) e
+                FROM ' + QUOTENAME(@lisa) + N'.dbo.InventoryTransactionLog t WITH (NOLOCK)
+                WHERE t.TransactionType IN (''PI'',''PIREQ'',''DL'',''REQDEL'') AND t.DateTimeTransaction >= DATEADD(day,-90,GETDATE())
+                  AND t.DocNumSAP IN (' + @docs + N') GROUP BY t.DocNumSAP';
+            SET @sql = N'SELECT * FROM OPENQUERY([SERVER-SQL], ''' + REPLACE(@ql, '''', '''''') + ''')';
+            INSERT INTO #lisa EXEC sp_executesql @sql;
+            SET @lote += 1;
+        END
 
         -- ── 3) Historial en el app (rezagos) y escalamientos
         SELECT LTRIM(RTRIM(m.OV_Number)) COLLATE DATABASE_DEFAULT AS Doc, p.RouteNumber, p.Estado, ISNULL(m.NoDespachada, 0) AS NoDespachada,

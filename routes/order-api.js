@@ -1,8 +1,66 @@
 const express = require('express');
 const { getPool, sql } = require('../db');
 const { getSapDb, getLisaDb } = require('../config/paises');
-const { requirePermiso } = require('../middleware/auth');
+const { requirePermiso, requireAdmin } = require('../middleware/auth');
 const router = express.Router();
+
+// ── Linked server: OPENQUERY con listas de enteros ──
+// Una consulta de 4 partes ([server-sql].db.dbo.T) con IN (...) hace que SQL Server
+// arme un plan distribuido que a menudo trae la tabla remota completa. Con OPENQUERY
+// la consulta entera corre en el servidor remoto y usa sus índices. Seguro porque la
+// lista solo lleva enteros validados aquí. OPENQUERY admite hasta 8000 caracteres:
+// se parte en lotes.
+const LINKED = '[server-sql]';
+function listaEnteros(nums) {
+    return [...new Set(nums.map(n => parseInt(n)).filter(n => Number.isInteger(n) && n > 0))];
+}
+async function openQueryEnLotes(pool, nums, armarSql, porLote = 600) {
+    const ints = listaEnteros(nums);
+    const out = [];
+    for (let i = 0; i < ints.length; i += porLote) {
+        const inner = armarSql(ints.slice(i, i + porLote).join(',')).replace(/\s+/g, ' ').trim();
+        if (inner.length > 7900) throw new Error('OPENQUERY: consulta demasiado larga');
+        const r = await pool.request().query(`SELECT * FROM OPENQUERY(${LINKED}, '${inner.replace(/'/g, "''")}')`);
+        out.push(...r.recordset);
+    }
+    return out;
+}
+
+// Facturas FEL por OV (sin caché: una OV puede facturarse de nuevo o anularse una factura;
+// con OPENQUERY la consulta ya es rápida).
+async function facturasDeOVs(pool, ovs) {
+    const porOv = new Map();
+    const faltan = ovs;
+    if (faltan.length) {
+        const sapDb = getSapDb('GT');
+        const rows = await openQueryEnLotes(pool, faltan, lista => `
+            SELECT DISTINCT f.OV, i.DocNum, i.DocDate, i.DocTime,
+                   CAST(i.U_url_infile AS nvarchar(1000)) AS Url
+            FROM (
+                SELECT o.DocNum AS OV, l.DocEntry
+                FROM ${sapDb}.dbo.ORDR o WITH (NOLOCK)
+                JOIN ${sapDb}.dbo.DLN1 d WITH (NOLOCK) ON d.BaseType = 17 AND d.BaseEntry = o.DocEntry
+                JOIN ${sapDb}.dbo.INV1 l WITH (NOLOCK) ON l.BaseType = 15 AND l.BaseEntry = d.DocEntry
+                WHERE o.DocNum IN (${lista})
+                UNION
+                SELECT o.DocNum, l.DocEntry
+                FROM ${sapDb}.dbo.ORDR o WITH (NOLOCK)
+                JOIN ${sapDb}.dbo.INV1 l WITH (NOLOCK) ON l.BaseType = 17 AND l.BaseEntry = o.DocEntry
+                WHERE o.DocNum IN (${lista})
+            ) f
+            JOIN ${sapDb}.dbo.OINV i WITH (NOLOCK) ON i.DocEntry = f.DocEntry
+            WHERE i.CANCELED = 'N'
+              AND CAST(i.U_url_infile AS nvarchar(1000)) LIKE 'http%'`, 300);
+        const nuevas = new Map();
+        rows.sort((a, b) => (new Date(b.DocDate) - new Date(a.DocDate)) || ((b.DocTime || 0) - (a.DocTime || 0)) || (b.DocNum - a.DocNum))
+            .forEach(r => {
+                if (!nuevas.has(r.OV)) nuevas.set(r.OV, []);
+                nuevas.get(r.OV).push({ DocNum: r.DocNum, Fecha: r.DocDate, Url: r.Url });
+            });
+        faltan.forEach(ov => porOv.set(ov, nuevas.get(ov) || []));
+    }
+    return porOv;
+}
 
 // HUB Escuintla — único centro GT en modo pedido; la priorización inline solo aplica aquí
 const CENTRO_ESCUINTLA = 3;
@@ -531,6 +589,45 @@ router.post('/pedidos/cerrar', async (req, res) => {
 });
 
 // GET /api/order/pedidos/:id/tareas — Get tasks (lines) for a pedido
+// GET /api/order/pickers/:id/tareas?ids=1,2,3 — las líneas del picker de varios pedidos en
+// una sola consulta (antes la tablet pedía /pedidos/:id/tareas una vez por pedido en cada
+// refresco). Mismo contenido y orden por pedido que /pedidos/:id/tareas?operarioId=.
+router.get('/pickers/:id/tareas', async (req, res) => {
+    try {
+        const operarioId = parseInt(req.params.id);
+        const ids = [...new Set(String(req.query.ids || '').split(',').map(x => parseInt(x)).filter(n => Number.isInteger(n) && n > 0))];
+        if (!operarioId) return res.status(400).json({ error: 'Operario inválido' });
+        if (!ids.length) return res.json([]);
+        if (ids.length > 500) return res.status(400).json({ error: 'Demasiados pedidos' });
+        const result = await getPool().request().input('operarioId', sql.Int, operarioId).query(`
+                SELECT
+                    t.ID_OrderPicking,
+                    t.ID_Task,
+                    t.InternIdProduct,
+                    t.Descripcion,
+                    t.Cantidad,
+                    t.CantidadPendiente,
+                    t.UnitWeight,
+                    t.Estado,
+                    t.ID_Operario,
+                    o.Nombre AS OperarioNombre,
+                    t.UltimaActualizacion
+                FROM OrderPickingTask t
+                LEFT JOIN Operario o ON o.ID_Operario = t.ID_Operario
+                WHERE t.ID_OrderPicking IN (${ids.join(',')})
+                  AND t.ID_Operario = @operarioId
+                ORDER BY
+                    t.ID_OrderPicking,
+                    CASE t.Estado WHEN 'Finalizado' THEN 1 ELSE 0 END,
+                    t.InternIdProduct
+            `);
+        res.json(result.recordset);
+    } catch (err) {
+        console.error('GET /api/order/pickers/:id/tareas error:', err);
+        res.status(500).json({ error: 'Error interno' });
+    }
+});
+
 router.get('/pedidos/:id/tareas', async (req, res) => {
     try {
         const pool = getPool();
@@ -702,6 +799,7 @@ router.get('/despacho/rutas', async (req, res) => {
                 orp.Estado,
                 orp.EstadoDespacho,
                 orp.FechaDespachoFin,
+                orp.PrioridadDespacho,
                 orp.ID_Carril,
                 orp.ID_Centro,
                 orp.Pais,
@@ -733,6 +831,88 @@ router.get('/despacho/rutas', async (req, res) => {
     } catch (err) {
         console.error('GET /api/order/despacho/rutas error:', err);
         res.status(500).json({ error: 'Error interno' });
+    }
+});
+
+// Columnas de un cuadro para el tablero de despacho (mismas que /despacho/rutas),
+// reutilizadas por "despachados hoy" y el buscador.
+const DESPACHO_RUTA_SELECT = `
+    SELECT
+        orp.ID_RoutePlan, orp.RouteNumber, orp.RouteName, orp.Estado, orp.EstadoDespacho,
+        orp.FechaDespachoFin, orp.PrioridadDespacho, orp.ID_Carril, orp.ID_Centro, orp.Pais,
+        c.Nombre AS CarrilNombre, cd.Nombre AS CentroNombre,
+        ISNULL(orp.PesoEstimado, 0) AS PesoEstimado,
+        ISNULL(opm.TotalPedidos, 0) AS TotalPedidos,
+        ISNULL(opm.PedidosFinalizados, 0) AS PedidosFinalizados
+    FROM OrderRoutePlan orp
+    LEFT JOIN Carril c ON c.ID_Carril = orp.ID_Carril
+    LEFT JOIN CentroDistribucion cd ON cd.ID_Centro = orp.ID_Centro
+    LEFT JOIN (
+        SELECT ID_RoutePlan,
+               COUNT(*) AS TotalPedidos,
+               SUM(CASE WHEN Estado = 'Finalizado' THEN 1 ELSE 0 END) AS PedidosFinalizados
+        FROM OrderPickingManagement
+        GROUP BY ID_RoutePlan
+    ) opm ON opm.ID_RoutePlan = orp.ID_RoutePlan`;
+
+// GET /api/order/despacho/despachados-hoy — cuadros despachados hoy (para reimprimir)
+router.get('/despacho/despachados-hoy', async (req, res) => {
+    try {
+        const pool = getPool();
+        const request = pool.request();
+        const centroFilter = buildCentroFilter(request, getUserCentros(req), 'orp');
+        const result = await request.query(`
+            ${DESPACHO_RUTA_SELECT}
+            WHERE orp.EstadoDespacho = 'Finalizado'
+              AND orp.FechaDespachoFin >= CAST(GETDATE() AS date)
+              ${centroFilter}
+            ORDER BY orp.FechaDespachoFin DESC, orp.RouteNumber DESC
+        `);
+        res.json(result.recordset);
+    } catch (err) {
+        console.error('GET /api/order/despacho/despachados-hoy error:', err);
+        res.status(500).json({ error: 'Error interno' });
+    }
+});
+
+// GET /api/order/despacho/buscar?q= — ubica un cuadro (por número) o una OV/TR/RMA
+// (en el app o en el detalle del cuadro en SAP, por si aún no se importó el pedido).
+router.get('/despacho/buscar', async (req, res) => {
+    try {
+        const q = String(req.query.q || '').trim();
+        if (!q || q.length > 30) return res.json([]);
+        const qi = /^\d{1,9}$/.test(q) ? parseInt(q) : null;
+        const pool = getPool();
+        const request = pool.request();
+        request.input('q', sql.NVarChar(30), q).input('qi', sql.Int, qi);
+        const centroFilter = buildCentroFilter(request, getUserCentros(req), 'orp');
+        const sapDb = getSapDb(req.session?.user?.selectedPais || 'GT');
+        const result = await request.query(`
+            SELECT m.Tipo, m.Doc, r.*
+            FROM (
+                SELECT orp.ID_RoutePlan, CAST('cuadro' AS varchar(10)) AS Tipo, CAST(NULL AS nvarchar(50)) AS Doc
+                FROM OrderRoutePlan orp WHERE orp.RouteNumber = @qi
+                UNION
+                SELECT opm.ID_RoutePlan, 'doc', LTRIM(RTRIM(opm.OV_Number))
+                FROM OrderPickingManagement opm WHERE LTRIM(RTRIM(opm.OV_Number)) = @q
+                UNION
+                SELECT orp.ID_RoutePlan, 'doc', LTRIM(RTRIM(d.U_No_OV))
+                FROM [server-sql].[${sapDb}].dbo.[@CUADRO_RUTA_D] d WITH (NOLOCK)
+                INNER JOIN [server-sql].[${sapDb}].dbo.[@CUADRO_RUTA_E] e WITH (NOLOCK) ON e.DocEntry = d.DocEntry
+                INNER JOIN OrderRoutePlan orp ON orp.RouteNumber = e.DocNum
+                WHERE d.U_No_OV = @q
+            ) m
+            INNER JOIN (${DESPACHO_RUTA_SELECT}) r ON r.ID_RoutePlan = m.ID_RoutePlan
+            INNER JOIN OrderRoutePlan orp ON orp.ID_RoutePlan = m.ID_RoutePlan
+            WHERE 1 = 1 ${centroFilter}
+            ORDER BY r.RouteNumber DESC
+        `);
+        // Una fila por cuadro (una OV puede aparecer en el app y en SAP a la vez)
+        const vistos = new Set();
+        res.json(result.recordset.filter(r => !vistos.has(r.ID_RoutePlan) && vistos.add(r.ID_RoutePlan)).slice(0, 20));
+    } catch (err) {
+        console.error('GET /api/order/despacho/buscar error:', err);
+        res.status(500).json({ error: 'Error en la búsqueda' });
     }
 });
 
@@ -816,6 +996,7 @@ router.get('/despacho/rutas/:id/documentos', async (req, res) => {
                     opm.Pais,
                     opm.ID_Operario,
                     opm.ClienteNombre,
+                    opm.ClienteTR,
                     o.Nombre AS OperarioNombre,
                     (SELECT COUNT(*) FROM OrderPickingTask
                      WHERE ID_OrderPicking = opm.ID_OrderPicking AND CantidadPendiente = 0) AS LineasFinalizadas
@@ -829,23 +1010,24 @@ router.get('/despacho/rutas/:id/documentos', async (req, res) => {
             `);
 
         const docs = result.recordset;
-        // Pase de salida generado: entrega (DL) para OV, o despacho (REQDEL) para TR,
-        // detectado en InventoryTransactionLog (DW). Resiliente: si el linked server
-        // falla, los documentos igual se devuelven (PaseGenerado = 0).
+        // Enriquecimiento (todo resiliente: si una fuente falla, los documentos igual salen).
+        //  1) Pase de salida (Lisa ITL) — de él dependen facturas y "cerrada sin pase".
+        //  2) En paralelo: facturas FEL, OV cerradas sin pase y OC adjuntas.
+        // Las consultas al linked server van por OPENQUERY con la lista de enteros armada
+        // aquí: así filtra el servidor remoto con sus índices (4 partes traía ~1 s; OPENQUERY ~10 ms).
         if (docs.length) {
+            const pais = docs[0].Pais || 'GT';
             try {
-                const pais = docs[0].Pais || 'GT';
-                const lisaDb = getLisaDb(pais);
                 const nums = [...new Set(docs.map(d => parseInt(d.OV_Number)).filter(n => !isNaN(n)))];
                 if (nums.length) {
-                    const pr = await pool.request().query(`
+                    const rows = await openQueryEnLotes(pool, nums, lista => `
                         SELECT DISTINCT itl.DocNumSAP, itl.TransactionType
-                        FROM [server-sql].[${lisaDb}].dbo.InventoryTransactionLog itl WITH (NOLOCK)
-                        WHERE itl.DocNumSAP IN (${nums.join(',')})
+                        FROM ${getLisaDb(pais)}.dbo.InventoryTransactionLog itl WITH (NOLOCK)
+                        WHERE itl.DocNumSAP IN (${lista})
                           AND ( itl.TransactionType = 'DL'
                              OR (itl.TransactionType = 'REQDEL' AND itl.OldQty > itl.NewQty) )`);
                     const dl = new Set(), reqdel = new Set();
-                    pr.recordset.forEach(r => {
+                    rows.forEach(r => {
                         if (r.TransactionType === 'DL') dl.add(r.DocNumSAP);
                         else reqdel.add(r.DocNumSAP);
                     });
@@ -859,14 +1041,88 @@ router.get('/despacho/rutas/:id/documentos', async (req, res) => {
                 console.error('PaseGenerado (InventoryTransactionLog) no disponible:', e.message);
             }
 
+            await Promise.all([
+                // Facturas (FEL) de las OV con pase de salida (solo GT). Una OV puede tener
+                // varias (entregas parciales), la más reciente primero.
+                (async () => {
+                    try {
+                        const ovsPase = [...new Set(docs
+                            .filter(d => d.DocType === 'OV' && d.PaseGenerado && (d.Pais || 'GT') === 'GT')
+                            .map(d => parseInt(d.OV_Number)).filter(n => !isNaN(n)))];
+                        if (!ovsPase.length) return;
+                        const porOv = await facturasDeOVs(pool, ovsPase);
+                        docs.forEach(d => {
+                            const f = porOv.get(parseInt(d.OV_Number));
+                            if (d.DocType === 'OV' && d.PaseGenerado && f && f.length) d.Facturas = f;
+                        });
+                    } catch (e) {
+                        console.error('Facturas FEL (OINV.U_url_infile) no disponibles:', e.message);
+                    }
+                })(),
+                // OV cerrada/cancelada en SAP sin pase de salida: DocStatus='C' o CANCELED='Y'
+                // y sin ninguna entrega (DLN1 basada en la OV).
+                (async () => {
+                    try {
+                        const ovs = [...new Set(docs
+                            .filter(d => d.DocType === 'OV' && !d.PaseGenerado)
+                            .map(d => parseInt(d.OV_Number)).filter(n => !isNaN(n)))];
+                        if (!ovs.length) return;
+                        const sapDb = getSapDb(pais);
+                        const rows = await openQueryEnLotes(pool, ovs, lista => `
+                            SELECT o.DocNum, o.CANCELED
+                            FROM ${sapDb}.dbo.ORDR o WITH (NOLOCK)
+                            WHERE o.DocNum IN (${lista})
+                              AND (o.DocStatus = 'C' OR o.CANCELED = 'Y')
+                              AND NOT EXISTS (SELECT 1 FROM ${sapDb}.dbo.DLN1 l WITH (NOLOCK)
+                                              WHERE l.BaseType = 17 AND l.BaseEntry = o.DocEntry)`);
+                        const cerradas = new Map(rows.map(r => [r.DocNum, r.CANCELED === 'Y']));
+                        docs.forEach(d => {
+                            const n = parseInt(d.OV_Number);
+                            if (d.DocType === 'OV' && !d.PaseGenerado && cerradas.has(n)) {
+                                d.CerradaSinPase = 1;
+                                d.CanceladaSAP = cerradas.get(n) ? 1 : 0;
+                            }
+                        });
+                    } catch (e) {
+                        console.error('CerradaSinPase (ORDR) no disponible:', e.message);
+                    }
+                })(),
+                // OC del cliente en PDF, adjuntada en Escalamientos. Se cruza por número de
+                // documento y tipo (OV↔OV, TR↔TR/RESURTIDO). Solo metadatos.
+                (async () => {
+                    try {
+                        const rq = pool.request();
+                        const nums = [...new Set(docs.map(d => String(d.OV_Number || '').trim()).filter(Boolean))];
+                        const inP = nums.map((v, i) => { rq.input('n' + i, sql.NVarChar(50), v); return '@n' + i; }).join(',');
+                        const ar = await rq.query(`
+                            SELECT a.ID_Adjunto, a.Nombre, a.Fecha, LTRIM(RTRIM(e.OV_Number)) AS Doc, e.DocType
+                            FROM dbo.EscalamientoAdjuntos a
+                            JOIN dbo.Escalamientos e ON e.ID_Escalamiento = a.ID_Escalamiento
+                            WHERE LTRIM(RTRIM(e.OV_Number)) IN (${inP})
+                            ORDER BY a.Fecha DESC`);
+                        const tipoEsc = t => (t === 'OV' ? 'OV' : (['TR', 'RESURTIDO'].includes(t) ? 'TR' : null));
+                        docs.forEach(d => {
+                            const k = String(d.OV_Number || '').trim(), t = tipoEsc(d.DocType);
+                            const ocs = ar.recordset.filter(a => a.Doc === k && a.DocType === t)
+                                .map(a => ({ ID: a.ID_Adjunto, Nombre: a.Nombre, Fecha: a.Fecha }));
+                            if (ocs.length) d.OCs = ocs;
+                        });
+                    } catch (e) {
+                        console.error('OC adjuntas (EscalamientoAdjuntos) no disponibles:', e.message);
+                    }
+                })()
+            ]);
+
             // Nombre del cliente (OV) / destino (TR) desde el valor ya persistido en la
             // ingesta (OPM.ClienteNombre). No consulta SAP en runtime. Para TR se antepone
-            // "Traslado → " al nombre del destino guardado.
+            // "Traslado → " al nombre del destino guardado y, si el TR viene de una OV,
+            // el nombre del cliente final (OPM.ClienteTR) adelante.
             docs.forEach(d => {
                 const nombre = d.ClienteNombre || '';
-                d.Cliente = (['TR', 'RESURTIDO'].includes(d.DocType) && nombre)
-                    ? ('Traslado → ' + nombre)
-                    : nombre;
+                if (['TR', 'RESURTIDO'].includes(d.DocType)) {
+                    const dest = nombre ? 'Traslado → ' + nombre : '';
+                    d.Cliente = d.ClienteTR ? d.ClienteTR + (dest ? ' · ' + dest : '') : dest;
+                } else d.Cliente = nombre;
             });
         }
         res.json(docs);
@@ -880,6 +1136,29 @@ router.get('/despacho/rutas/:id/documentos', async (req, res) => {
 // actual, para el montacarguista. Lee DespachoBulto (local, rápido, enlace OV↔Licencia
 // persistido desde el log de picking) y resuelve la ubicación con un lookup liviano a
 // Lisa Locations (IDLocationParent). Resiliente: si Lisa falla, devuelve Ubicacion null.
+// GET /api/order/despacho/oc-adjunto/:aid — PDF de la OC (adjuntada en Escalamientos),
+// inline para imprimir desde despacho. Requiere sesión.
+router.get('/despacho/oc-adjunto/:aid', async (req, res) => {
+    if (!(req.session && req.session.user)) return res.status(401).send('No autenticado');
+    try {
+        const r = await getPool().request()
+            .input('aid', sql.Int, parseInt(req.params.aid))
+            .query(`SELECT Nombre, Contenido FROM dbo.EscalamientoAdjuntos WHERE ID_Adjunto = @aid`);
+        if (!r.recordset.length) return res.status(404).send('Adjunto no encontrado');
+        const { Nombre, Contenido } = r.recordset[0];
+        const ascii = String(Nombre).replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '');
+        res.set({
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': `inline; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(Nombre)}`,
+            'Cache-Control': 'private, max-age=0'
+        });
+        res.send(Contenido);
+    } catch (err) {
+        console.error('GET /despacho/oc-adjunto', err);
+        res.status(500).send('Error al abrir el adjunto');
+    }
+});
+
 router.get('/despacho/rutas/:id/bultos', async (req, res) => {
     try {
         const pool = getPool();
@@ -1070,7 +1349,8 @@ router.get('/despacho/packing/:idRoutePlan', async (req, res) => {
 // ── Limpiar rutas finalizadas (Order)
 // ══════════════════════════════════════════
 
-router.post('/admin/limpiar-rutas-finalizadas', async (req, res) => {
+// Solo Admin: cierra tareas de forma masiva (estaba abierta sin sesión; ninguna pantalla la usa).
+router.post('/admin/limpiar-rutas-finalizadas', requireAdmin, async (req, res) => {
     try {
         const pool = getPool();
 

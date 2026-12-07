@@ -69,11 +69,11 @@ IF NOT EXISTS (SELECT 1 FROM dbo.ConfigPlanDiario WHERE ID_Centro = 3)
 GO
 IF NOT EXISTS (SELECT 1 FROM dbo.ConfigCamion WHERE ID_Centro = 3)
     INSERT INTO dbo.ConfigCamion (ID_Centro, Tipo, CapacidadKg, MaxParadas, SoloClienteUnico) VALUES
-        (3, '3.5T', 3300, 5, 0),
-        (3, '5T',   4800, 5, 0),
+        (3, '3.5T', 3325, 5, 0),
+        (3, '5T',   4750, 5, 0),
         (3, '10T',  9500, 3, 0),
-        (3, '12T', 11500, 3, 0),
-        (3, '15T', 14000, 3, 0),
-        (3, '22T', 21000, 1, 1);
+        (3, '12T', 11400, 3, 0),
+        (3, '15T', 14250, 3, 0),
+        (3, '22T', 20900, 1, 1);
 GO
 PRINT 'ConfigPlanDiario / ConfigCamion OK';

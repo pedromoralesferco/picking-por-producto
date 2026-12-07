@@ -581,6 +581,53 @@ router.get('/pickers/:id/resumen', async (req, res) => {
     }
 });
 
+// GET /api/pickers/:id/tareas-productos — las tareas de TODOS los productos del picker en
+// una sola consulta (antes la tablet pedía /producto-tareas una vez por producto en cada
+// refresco). Mismo resultado por producto que /producto-tareas: todas las OV de esa ruta y
+// producto, pendientes primero.
+router.get('/pickers/:id/tareas-productos', async (req, res) => {
+    try {
+        const pool = getPool();
+        const result = await pool.request()
+            .input('pickerId', sql.Int, req.params.id)
+            .query(`
+                ;WITH UniqueTasks AS (
+                    SELECT Route_Number, OV_Number, DocType, InternIdProduct,
+                           MAX(CantidadPendiente) AS CantidadPendiente,
+                           MAX(UltimaActualizacion) AS UltimaActualizacion
+                    FROM RoutePickingTask
+                    WHERE ID_Operario = @pickerId
+                    GROUP BY Route_Number, OV_Number, DocType, InternIdProduct
+                ),
+                -- Mismos productos que lista /pickers/:id/productos (pendientes o terminados hoy)
+                Mios AS (
+                    SELECT Route_Number, InternIdProduct
+                    FROM UniqueTasks
+                    GROUP BY Route_Number, InternIdProduct
+                    HAVING SUM(CantidadPendiente) > 0
+                       OR (SUM(CantidadPendiente) = 0 AND CAST(MAX(UltimaActualizacion) AS DATE) = CAST(GETDATE() AS DATE))
+                )
+                SELECT t.Route_Number AS RouteNumber, t.InternIdProduct AS Product,
+                       MIN(t.ID_Task) AS ID_Task, t.OV_Number, t.DocType,
+                       MAX(t.Descripcion) AS Descripcion,
+                       MAX(t.Cantidad) AS Cantidad,
+                       MAX(t.CantidadPendiente) AS CantidadPendiente,
+                       MAX(t.UnitWeight) AS UnitWeight,
+                       CASE WHEN MAX(t.CantidadPendiente) = 0 THEN 'Finalizado' ELSE MAX(t.Estado) END AS Estado
+                FROM RoutePickingTask t
+                JOIN Mios m ON m.Route_Number = t.Route_Number AND m.InternIdProduct = t.InternIdProduct
+                GROUP BY t.Route_Number, t.InternIdProduct, t.OV_Number, t.DocType
+                ORDER BY t.Route_Number, t.InternIdProduct,
+                    CASE WHEN MAX(t.CantidadPendiente) = 0 THEN 1 ELSE 0 END,
+                    t.OV_Number
+            `);
+        res.json(result.recordset);
+    } catch (err) {
+        console.error('GET /api/pickers/:id/tareas-productos error:', err);
+        res.status(500).json({ error: 'Error interno' });
+    }
+});
+
 router.get('/pickers/:id/producto-tareas', async (req, res) => {
     try {
         const { routeNumber, product } = req.query;
