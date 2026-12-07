@@ -354,6 +354,8 @@
         .btn-edit-sq:hover { background: #ffe0b2; }
         .btn-edit-sq.guardar { background: #2e7d32; color: #fff; border-color: #2e7d32; }
         .btn-edit-sq.guardar:hover { background: #1b5e20; }
+        .btn-edit-sq.duplicar { background: #e8f0fe; color: #1a56c4; border-color: #8ab4f8; }
+        .btn-edit-sq.duplicar:hover { background: #d2e3fc; }
         .btn-edit-cancel { width: 92px; background: #fff; color: #777; border: 1px solid #cfd8e3; border-radius: 8px; cursor: pointer; font-size: 0.72rem; font-weight: 600; padding: 0.35rem; }
         .btn-edit-cancel:hover { background: #f1f1f1; }
         /* Barra de agregar documento (modo edición, en la cabecera) */
@@ -1335,7 +1337,10 @@
                                         <button class="btn-edit-sq guardar" onclick="guardarEdicionCuadro()" title="Guardar los cambios del cuadro"><i class="bi bi-check2-circle"></i>Guardar</button>
                                         <button class="btn-edit-cancel" onclick="cancelarEdicion()">Cancelar</button>
                                     </div>` : `
-                                    <button class="btn-edit-sq" onclick="entrarEdicion(${ruta.RouteNumber}, ${ruta.ID_RoutePlan})" title="Editar documentos del cuadro"><i class="bi bi-pencil-square"></i>Editar</button>`) : ''}
+                                    <div class="edit-sq-group">
+                                        <button class="btn-edit-sq" onclick="entrarEdicion(${ruta.RouteNumber}, ${ruta.ID_RoutePlan})" title="Editar documentos del cuadro"><i class="bi bi-pencil-square"></i>Editar</button>
+                                        <button class="btn-edit-sq duplicar" onclick="duplicarCuadro(${ruta.RouteNumber})" title="Crear otro cuadro igual, listo para despachar (despacho en varios camiones)"><i class="bi bi-copy"></i>Duplicar</button>
+                                    </div>`) : ''}
                             </div>
                         </div>
                     </div>
@@ -1917,6 +1922,26 @@
                 editMode = false; editRN = null; editRP = null; editQuitar = new Set(); editAgregar = [];
                 if (rp) selectRouteOrder(rp, rn);
             } catch { alert('Error de red al guardar.'); }
+        }
+
+        // ── Duplicar cuadro (despacho parcial en varios camiones) ──
+        let duplicando = false;
+        async function duplicarCuadro(rn) {
+            if (duplicando) return;
+            if (!confirm('¿Duplicar el cuadro ' + rn + '?\n\nSe crea un cuadro nuevo con los mismos documentos, listo para despachar (sin picking). '
+                + 'Se le asigna su propia placa y se sincroniza a SAP en unos minutos.')) return;
+            duplicando = true;
+            try {
+                const res = await fetch('/api/cuadro/' + rn + '/duplicar', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) { alert(data.error || 'No se pudo duplicar el cuadro.'); return; }
+                const d = data.duplicado;
+                alert('Cuadro duplicado: "' + d.nombre + '" (' + d.documentos + ' documentos).\n'
+                    + 'Queda Listo para Carga. Número provisional ' + d.routeNumber + ' hasta que se cree en SAP.\n'
+                    + 'Recordá asignarle su placa.');
+                await loadDespacho();
+            } catch { alert('Error de red al duplicar.'); }
+            finally { duplicando = false; }
         }
 
         // ── Verificación de calidad (QC) ──

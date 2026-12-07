@@ -421,6 +421,122 @@ router.post('/:routeNumber/editar', requireCrud, async (req, res) => {
     }
 });
 
+// ── Duplicar cuadro (despacho parcial en varios camiones) ──
+// Crea un cuadro NUEVO con los mismos documentos, pesos y líneas del original,
+// ya "Listo para Carga": el picking no se repite (la mercadería ya está pickeada,
+// solo se reparte entre camiones). Usa el mismo camino que el complemento:
+// RouteNumber provisional negativo + EsComplemento=1 / CreacionPendienteSync=1,
+// así el robot SyncEdicionesCuadro lo crea en SAP (vw_ComplementoLineas) y
+// SP_RemapComplemento le pone el DocNum real. El original NO se toca.
+async function duplicarCuadro(pool, rn, autor) {
+    autor = autor || 'Sistema';
+    const aRes = await pool.request().input('rn', sql.Int, rn)
+        .query(`SELECT TOP 1 ID_RoutePlan, RouteName, AlmacenOrigen, FechaPlanificacion, FechaPlanDespacho,
+                       Prioridad, ISNULL(PesoEstimado, 0) AS PesoEstimado
+                FROM dbo.OrderRoutePlan WHERE RouteNumber = @rn AND ID_Centro = 3 AND Pais = 'GT'`);
+    const A = aRes.recordset[0];
+    if (!A) return { status: 404, body: { error: 'Cuadro no encontrado en Escuintla' } };
+
+    const docsRes = await pool.request().input('idrp', sql.Int, A.ID_RoutePlan)
+        .query(`SELECT COUNT(*) AS n FROM dbo.OrderPickingManagement WHERE ID_RoutePlan = @idrp AND NoDespachada = 0`);
+    if (!docsRes.recordset[0].n) return { status: 400, body: { error: 'El cuadro no tiene documentos para duplicar.' } };
+
+    // Nombre: "<ruta> - 2", "- 3"… (sin arrastrar " - COMP" ni un sufijo numérico previo).
+    // Tope 73 chars para el U_NombreR de SAP (75).
+    let baseName = (A.RouteName || ('Ruta ' + rn)).trim()
+        .replace(/\s*-\s*COMP\s*$/i, '').replace(/\s*-\s*\d{1,2}\s*$/, '').trim();
+    if (baseName.length > 68) baseName = baseName.substring(0, 68).trim();
+    const nomRes = await pool.request().input('pref', sql.NVarChar(200), baseName + ' - ')
+        .query(`SELECT RouteName FROM dbo.OrderRoutePlan
+                WHERE ID_Centro = 3 AND Pais = 'GT' AND LEFT(RouteName, LEN(@pref + 'x') - 1) = @pref`);
+    let sufijo = 2;
+    for (const r of nomRes.recordset) {
+        const m = /-\s*(\d{1,2})\s*$/.exec(r.RouteName || '');
+        if (m && parseInt(m[1]) >= sufijo) sufijo = parseInt(m[1]) + 1;
+    }
+    const nombre = baseName + ' - ' + sufijo;
+
+    const tx = new sql.Transaction(pool);
+    await tx.begin();
+    let prov, nuevoRP, docs = 0, lineas = 0;
+    try {
+        const p = await new sql.Request(tx).query(`SELECT ISNULL(MIN(RouteNumber),0) - 1 AS Prov FROM dbo.OrderRoutePlan WITH (UPDLOCK, HOLDLOCK) WHERE RouteNumber < 0`);
+        prov = p.recordset[0].Prov;
+        const ins = await new sql.Request(tx)
+            .input('rn', sql.Int, prov)
+            .input('name', sql.NVarChar(200), nombre)
+            .input('alm', sql.NVarChar(50), A.AlmacenOrigen)
+            .input('fp', sql.DateTime, A.FechaPlanificacion)
+            .input('fpd', sql.Date, A.FechaPlanDespacho)
+            .input('prio', sql.Int, A.Prioridad)
+            .input('peso', sql.Decimal(18, 2), A.PesoEstimado)
+            .input('orig', sql.Int, rn)
+            .query(`INSERT INTO dbo.OrderRoutePlan
+                       (RouteNumber, RouteName, AlmacenOrigen, FechaPlanificacion, FechaPlanDespacho, Prioridad, PesoEstimado,
+                        Estado, FechaInicio, FechaFin, EstadoDespacho, ID_Centro, Pais, EsComplemento, ComplementoDe, CreacionPendienteSync)
+                    OUTPUT INSERTED.ID_RoutePlan
+                    VALUES (@rn, @name, @alm, @fp, @fpd, @prio, @peso,
+                            'Finalizado', GETDATE(), GETDATE(), 'Listo para Carga', 3, 'GT', 1, @orig, 1)`);
+        nuevoRP = ins.recordset[0].ID_RoutePlan;
+
+        // Documentos: copia exacta (pesos, líneas, bultos, cliente), picking ya finalizado.
+        // Sin operario/picker: el picking lo hizo el cuadro original y no debe contar dos veces.
+        const op = await new sql.Request(tx).input('orig', sql.Int, A.ID_RoutePlan).input('nrp', sql.Int, nuevoRP).input('nrn', sql.Int, prov)
+            .query(`INSERT INTO dbo.OrderPickingManagement
+                       (ID_RoutePlan, RouteNumber, OV_Number, DocType, IDCustomerOrder, IdAccountableOrder,
+                        TotalLineas, TotalUnidades, PesoTotal, Estado, FechaInicio, FechaFin, ID_Centro, Pais,
+                        Bultos, NoDespachada, PendienteSync, RemocionPendienteSync, ClienteNombre, Telefono, ClienteTR)
+                    SELECT @nrp, @nrn, OV_Number, DocType, IDCustomerOrder, IdAccountableOrder,
+                           TotalLineas, TotalUnidades, PesoTotal, 'Finalizado', GETDATE(), GETDATE(), ID_Centro, Pais,
+                           Bultos, 0, 1, 0, ClienteNombre, Telefono, ClienteTR
+                    FROM dbo.OrderPickingManagement
+                    WHERE ID_RoutePlan = @orig AND NoDespachada = 0`);
+        docs = op.rowsAffected[0];
+
+        const tk = await new sql.Request(tx).input('orig', sql.Int, A.ID_RoutePlan).input('nrp', sql.Int, nuevoRP).input('nrn', sql.Int, prov)
+            .query(`INSERT INTO dbo.OrderPickingTask
+                       (ID_OrderPicking, RouteNumber, OV_Number, DocType, IDCustomerOrder, IdAccountableOrder,
+                        Line_ID, IdProduct, InternIdProduct, Descripcion, Cantidad, CantidadPendiente,
+                        UnitWeight, Estado, FechaLiberacion, UltimaActualizacion, ID_Centro, Pais, Verificado)
+                    SELECT n.ID_OrderPicking, @nrn, t.OV_Number, t.DocType, t.IDCustomerOrder, t.IdAccountableOrder,
+                           t.Line_ID, t.IdProduct, t.InternIdProduct, t.Descripcion, t.Cantidad, 0,
+                           t.UnitWeight, 'Finalizado', t.FechaLiberacion, GETDATE(), t.ID_Centro, t.Pais, 0
+                    FROM dbo.OrderPickingTask t
+                    INNER JOIN dbo.OrderPickingManagement o ON o.ID_OrderPicking = t.ID_OrderPicking
+                    INNER JOIN dbo.OrderPickingManagement n
+                            ON n.ID_RoutePlan = @nrp AND n.OV_Number = o.OV_Number AND n.DocType = o.DocType
+                    WHERE o.ID_RoutePlan = @orig AND o.NoDespachada = 0`);
+        lineas = tk.rowsAffected[0];
+
+        await new sql.Request(tx)
+            .input('rn', sql.Int, prov)
+            .input('payload', sql.NVarChar(sql.MAX), JSON.stringify({ nombre, almacen: A.AlmacenOrigen, origen: rn, duplicado: true }))
+            .input('autor', sql.NVarChar(100), autor)
+            .query(`INSERT INTO dbo.CuadroEdicionCola (RouteNumber, Ambito, Accion, OV_Number, DocType, Payload, Usuario)
+                    VALUES (@rn, 'HEADER', 'CREATE', NULL, NULL, @payload, @autor)`);
+
+        await tx.commit();
+    } catch (e) {
+        try { await tx.rollback(); } catch (_) { /* ya revertida */ }
+        throw e;
+    }
+    return { status: 200, body: { ok: true, duplicado: { routeNumber: prov, idRoutePlan: nuevoRP, nombre, provisional: true, documentos: docs, lineas } } };
+}
+
+// POST /api/cuadro/:rn/duplicar — crea un segundo cuadro idéntico, listo para despachar.
+router.post('/:routeNumber/duplicar', requireCrud, async (req, res) => {
+    try {
+        const rn = parseInt(req.params.routeNumber);
+        if (!rn) return res.status(400).json({ error: 'RouteNumber requerido' });
+        const autor = (req.session.user && (req.session.user.nombre || req.session.user.usuario)) || 'Sistema';
+        const r = await duplicarCuadro(getPool(), rn, autor);
+        res.status(r.status).json(r.body);
+    } catch (err) {
+        console.error('POST /cuadro/:rn/duplicar error:', err);
+        res.status(500).json({ error: 'Error al duplicar el cuadro' });
+    }
+});
+
 // ── Interfaz para el robot UiPath (Fase 3: sync a SAP) ───
 // El robot se autentica con un token compartido (ROBOT_API_TOKEN en .env), no con
 // sesión de usuario. Lee pendientes, aplica en SAP y marca el resultado.

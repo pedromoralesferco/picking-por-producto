@@ -279,7 +279,7 @@ function startBultoCapture() {
 }
 
 // Snapshot del backlog sin cuadro para el conector de Planificación (MCP): corre
-// SP_MCP_BacklogSinCuadro por cada centro con ConfigPlanDiario. Tarda ~1 min por
+// SP_MCP_BacklogSinCuadro por cada centro habilitado (primero los de ConfigPlanDiario: el HUB no espera a Zona 5/Toto). Tarda 1-2 min por
 // centro (lee SAP y Lisa por linked server), por eso va en el pool de jobs.
 // Blindado: cualquier fallo se loguea y no afecta al resto. NO escribe a SAP/Lisa.
 function startBacklogSnapshot() {
@@ -289,7 +289,7 @@ function startBacklogSnapshot() {
         corriendo = true;
         try {
             const pool = await db.getJobPool();
-            const centros = await pool.request().query('SELECT ID_Centro FROM ConfigPlanDiario');
+            const centros = await pool.request().query(`SELECT ID_Centro FROM (SELECT ID_Centro, 0 AS o FROM ConfigPlanDiario UNION SELECT ID_Centro, 1 FROM ConfigCamion WHERE ID_Centro NOT IN (SELECT ID_Centro FROM ConfigPlanDiario)) x ORDER BY o, ID_Centro`);
             for (const c of centros.recordset) {
                 try { await pool.request().input('ID_Centro', db.sql.Int, c.ID_Centro).execute('SP_MCP_BacklogSinCuadro'); }
                 catch (err) { console.error(`AVISO: snapshot del backlog (centro ${c.ID_Centro}) falló este ciclo:`, err.message); }
