@@ -141,12 +141,6 @@
     try {
       yo = await api('/api/auth/me');
       $('quien').textContent = yo.nombre || '';
-      // Usuario solo de tiendas: no tiene dashboard de CEDI detrás; el botón de volver
-      // lo lleva a elegir otra tienda (si tiene varias) y aparece "Salir".
-      if (yo.soloTiendas) {
-        $('salir').style.display = '';
-        if (yo.centros && yo.centros.length > 1) $('volver').href = '/select-centro?change'; else $('volver').style.display = 'none';
-      }
       const r = await api('/api/rutas-locales/bodegas');
       bodegas = r.bodegas;
       $('rol').textContent = bodegas.length > 1 ? bodegas.length + ' tiendas' : '';

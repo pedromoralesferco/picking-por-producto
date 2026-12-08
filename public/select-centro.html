@@ -198,7 +198,7 @@
                 // (skip redirect if ?change param is present)
                 const params = new URLSearchParams(window.location.search);
                 if (user.selectedCentro && !params.has('change')) {
-                    window.location.href = user.selectedTipo === 'Tienda' ? '/rutas-locales' : '/dashboard';
+                    window.location.href = '/dashboard';
                     return;
                 }
 
@@ -243,11 +243,11 @@
                         <div class="centro-arrow"><i class="bi bi-chevron-right"></i></div>
                     </div>`).join('')}` : '') + `
                 ${tiendas.length ? `<div class="tiendas-box" ${cedis.length ? '' : 'style="border-top:none;margin-top:0;padding-top:0"'}>
-                    <div class="grupo-t">Tiendas · Rutas Locales <span class="n">${tiendas.length}</span></div>
+                    <div class="grupo-t">Tiendas <span class="n">${tiendas.length}</span></div>
                     ${tiendas.length > 6 ? '<input class="tiendas-buscar" placeholder="Buscar tienda…" oninput="filtrarTiendas(this.value)">' : ''}
                     <div class="tiendas-lista" id="tiendasLista">${tiendas.map(t => `
                         <div class="tienda-fila" data-q="${(t.Codigo + ' ' + t.Nombre).toLowerCase()}" onclick="selectCentro(${t.ID_Centro})">
-                            <span class="cod">${t.Codigo}</span><span>${t.Nombre}</span><span class="mod">Rutas Locales <i class="bi bi-chevron-right"></i></span>
+                            <span class="cod">${t.Codigo}</span><span>${t.Nombre}</span><span class="mod"><i class="bi bi-chevron-right"></i></span>
                         </div>`).join('')}</div></div>` : ''}`;
         }
         function filtrarTiendas(q) {

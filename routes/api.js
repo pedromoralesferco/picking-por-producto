@@ -1203,9 +1203,32 @@ router.get('/despacho/cuadro-ruta/:routeNumber', async (req, res) => {
 // ══════════════════════════════════════════════
 
 // Search: find DL (OV delivery) or REQDEL (transfer shipment) transactions by document number
-router.get('/pase-salida/buscar/:docNum', async (req, res) => {
+// ── Pase de salida: quién puede ver qué almacén ──
+// Requiere sesión. Un usuario que solo tiene tiendas (centros de tipo 'Tienda') ve y
+// reimprime únicamente los pases de sus tiendas; Admin y usuarios de CEDI, como siempre.
+function requireSesionPase(req, res, next) {
+    if (!req.session || !req.session.user) return res.status(401).json({ error: 'No autenticado' });
+    next();
+}
+// null = todos los almacenes; si no, la lista de códigos de almacén permitidos.
+async function almacenesPase(pool, u) {
+    if (!u || u.rol === 'Admin') return null;
+    let filas;
+    try {
+        filas = (await pool.request().input('id', sql.Int, u.id).query(`
+            SELECT c.Codigo, ISNULL(c.Tipo, 'CEDI') AS Tipo FROM UsuarioCentro uc
+            JOIN CentroDistribucion c ON c.ID_Centro = uc.ID_Centro WHERE uc.ID_Usuario = @id`)).recordset;
+    } catch (e) { return null; }   // sin la columna Tipo: comportamiento de siempre
+    if (!filas.length || filas.some(f => f.Tipo !== 'Tienda')) return null;
+    return filas.map(f => String(f.Codigo || '').trim()).filter(Boolean);
+}
+
+router.get('/pase-salida/buscar/:docNum', requireSesionPase, async (req, res) => {
     try {
         const pool = getPool();
+        const permitidos = await almacenesPase(pool, req.session.user);
+        // Una tienda solo ve pases que salieron de sus almacenes.
+        const fueraDeTienda = (cod) => permitidos && !permitidos.includes(String(cod || '').trim());
         const docNum = parseInt(req.params.docNum);
         if (isNaN(docNum)) return res.status(400).json({ error: 'Número de documento inválido' });
 
@@ -1263,6 +1286,7 @@ router.get('/pase-salida/buscar/:docNum', async (req, res) => {
                 `);
 
             const h = ovResult.recordset[0];
+            if (fueraDeTienda(h.CodAlmacen)) return res.status(403).json({ error: `El documento ${docNum} salió de otro almacén (${h.CodAlmacen || 'sin almacén'}).` });
             return res.json({
                 tipo: 'OV',
                 header: {
@@ -1333,6 +1357,7 @@ router.get('/pase-salida/buscar/:docNum', async (req, res) => {
                 `);
 
             const h = trResult.recordset[0];
+            if (fueraDeTienda(h.CodAlmacenOrigen)) return res.status(403).json({ error: `El documento ${docNum} salió de otro almacén (${h.CodAlmacenOrigen || 'sin almacén'}).` });
             return res.json({
                 tipo: 'TR',
                 header: {
@@ -1396,11 +1421,16 @@ router.get('/pase-salida/buscar/:docNum', async (req, res) => {
 });
 
 // List recent dispatches (DL + REQDEL) for a warehouse, for browsing
-router.get('/pase-salida/recientes', async (req, res) => {
+router.get('/pase-salida/recientes', requireSesionPase, async (req, res) => {
     try {
         const pool = getPool();
         const pais = req.query.pais || 'GT';
-        const codAlmacen = req.query.almacen || '';
+        const permitidos = await almacenesPase(pool, req.session.user);
+        let codAlmacen = req.query.almacen || '';
+        if (permitidos) {
+            if (!permitidos.length) return res.json([]);
+            if (!permitidos.includes(codAlmacen)) codAlmacen = permitidos[0];
+        }
         const lisaDb = getLisaDb(pais);
         const sapDb  = getSapDb(pais);
 
@@ -1442,11 +1472,19 @@ router.get('/pase-salida/recientes', async (req, res) => {
 });
 
 // Get list of warehouses for filter dropdown
-router.get('/pase-salida/almacenes', async (req, res) => {
+router.get('/pase-salida/almacenes', requireSesionPase, async (req, res) => {
     try {
         const pool = getPool();
         const pais = req.query.pais || 'GT';
         const sapDb = getSapDb(pais);
+        const permitidos = await almacenesPase(pool, req.session.user);
+        if (permitidos) {
+            const r = await pool.request().input('id', sql.Int, req.session.user.id).query(`
+                SELECT c.Codigo AS Code, c.Nombre AS Name FROM UsuarioCentro uc
+                JOIN CentroDistribucion c ON c.ID_Centro = uc.ID_Centro
+                WHERE uc.ID_Usuario = @id AND c.Tipo = 'Tienda' ORDER BY c.Codigo`);
+            return res.json(r.recordset);
+        }
 
         const result = await pool.request().query(`
             SELECT WhsCode AS Code, WhsName AS Name

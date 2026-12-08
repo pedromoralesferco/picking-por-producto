@@ -151,13 +151,12 @@ router.post('/login', loginLimiter, async (req, res) => {
             }
         }
 
-        // Página de inicio. Las tiendas son centros de tipo 'Tienda': un usuario con una
-        // sola tienda entra directo a Rutas Locales; con varias, elige en la selección de
-        // centro (que agrupa CEDIs arriba y tiendas abajo).
+        // Página de inicio: el dashboard, también para las tiendas (ahí ven sus módulos:
+        // Rutas Locales, Pase de Salida). Con varios centros, primero la selección de
+        // centro, que agrupa CEDIs arriba y tiendas abajo.
         const selectedTipo = selectedCentro ? (tipos[selectedCentro] || 'CEDI') : null;
         let inicio = '/dashboard';
-        if (selectedTipo === 'Tienda') inicio = '/rutas-locales';
-        else if (!selectedCentro && centros.length > 1) inicio = '/select-centro';
+        if (!selectedCentro && centros.length > 1) inicio = '/select-centro';
 
         req.session.user = {
             id: user.ID_Usuario,
@@ -241,7 +240,7 @@ router.post('/select-centro', async (req, res) => {
 
         res.json({
             ok: true,
-            inicio: tipo === 'Tienda' ? '/rutas-locales' : '/dashboard',
+            inicio: '/dashboard',
             centro: {
                 id: centro.ID_Centro,
                 nombre: centro.Nombre,

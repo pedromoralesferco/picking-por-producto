@@ -550,7 +550,7 @@
                     <label>Rol</label>
                     <select id="userRol" onchange="togglePermisos()">
                         <option value="Supervisor">Supervisor</option>
-                        <option value="Tienda">Tienda (solo Rutas Locales)</option>
+                        <option value="Tienda">Tienda (Rutas Locales y Pase de Salida)</option>
                         <option value="Admin">Admin</option>
                     </select>
                 </div>
@@ -863,8 +863,8 @@
             document.getElementById('permisosGroup').style.opacity = isAdmin ? '0.5' : '1';
             document.getElementById('centrosGroup').style.opacity = (isAdmin || rol === 'Tienda') ? '0.5' : '1';
             document.getElementById('tiendasGroup').style.opacity = isAdmin ? '0.5' : '1';
-            // Rol Tienda: su único módulo es Rutas Locales
-            if (rol === 'Tienda') document.getElementById('permRutasLocales').checked = true;
+            // Rol Tienda: Rutas Locales y Pase de Salida de sus tiendas
+            if (rol === 'Tienda') { document.getElementById('permRutasLocales').checked = true; document.getElementById('permPaseSalida').checked = true; }
         }
 
         // ── Tiendas de Rutas Locales (centros de tipo Tienda) ──
