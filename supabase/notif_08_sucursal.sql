@@ -1,6 +1,7 @@
 -- ════════════════════════════════════════════════════════════════════
 -- notif_08 — sucursal del pedido (8-dic-2026)
---   centro_costo   centro de costo de las líneas del almacén (RDR1.OcrCode)
+--   centro_costo   centro de costo de la sucursal (desde Notif_05 en SQL Server:
+--                  la sucursal sale de ORDR.U_SUCURSAL -> @SUCURSAL_CCOSTO.Name)
 --   sucursal       @SUCURSAL_CCOSTO.U_BranchName (ej. ZONA 10, MAJADAS)
 --   tipo_sucursal  @SUCURSAL_CCOSTO.U_TipoCentro (RETAIL, PROYECTOS,
 --                  MAYOREO, NO APLICA)

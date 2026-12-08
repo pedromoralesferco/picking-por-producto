@@ -22,7 +22,8 @@ SAP + Picking_Management ──(sync_notif.ps1 cada 10 min)──► Supabase no
 | `sql/Notif_01_Schema_y_SPs.sql` | SSMS, `Picking_Management` | Tabla `NotifPedido` + `SP_NotifDetectarSAP` + `SP_NotifHitos` |
 | `sql/Notif_02_Login.sql` | SSMS | Login `app_sacwhatsapp` con permisos mínimos |
 | `sql/Notif_03_Condiciones_Detalle.sql` | SSMS, `Picking_Management` | Condiciones de entrega + detalle del pedido (reemplaza `SP_NotifDetectarSAP` con `CREATE OR ALTER`) |
-| `sql/Notif_04_Sucursal.sql` | SSMS, `Picking_Management` | Sucursal, tipo de sucursal y centro de costo (`@SUCURSAL_CCOSTO`); reemplaza el SP de Notif_03 |
+| `sql/Notif_04_Sucursal.sql` | SSMS, `Picking_Management` | Columnas de sucursal, tipo de sucursal y centro de costo |
+| `sql/Notif_05_Sucursal_UDF.sql` | SSMS, `Picking_Management` | La sucursal sale de `ORDR.U_SUCURSAL` → `@SUCURSAL_CCOSTO.Name` (reemplaza el SP de Notif_04) + backfill |
 | `supabase/notif_01_schema.sql` | Supabase (ya aplicado) | Esquema `notif`: catálogo, `pedido`, `evento`, funciones |
 | `supabase/notif_04_vendedor_y_vista.sql` | Supabase (ya aplicado) | Vendedor, `fecha_estado`, vista `v_pedidos_activos` |
 | `supabase/notif_02_usuario_n8n.sql` | Supabase (ya aplicado) | Usuario `notif_n8n` de solo lectura + funciones de envío |

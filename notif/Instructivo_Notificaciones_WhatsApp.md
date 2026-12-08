@@ -86,9 +86,9 @@ Desde el 17 de noviembre de 2026, cada pedido trae también sus artículos y las
 | `requiere_montacarga` | Requiere montacarga (`true` / `false`) | `U_FE_Montacarga` | 77 % |
 | `requiere_cuadrilla` | Requiere cuadrilla (`true` / `false`) | `U_FE_Cuadrilla` | 77 % |
 | `mapa_url` | Enlace de Google Maps del punto de entrega | `U_Latitud`, `U_Longitud` | 9 % |
-| `sucursal` | Sucursal que vendió (ej. ZONA 10, MAJADAS) | `@SUCURSAL_CCOSTO` por el centro de costo de la OV | 99.9 % |
-| `tipo_sucursal` | `RETAIL`, `PROYECTOS`, `MAYOREO` o `NO APLICA` | `@SUCURSAL_CCOSTO` | 99.9 % |
-| `centro_costo` | Centro de costo de la OV (ej. 101) | Líneas de la OV (`OcrCode`) | 100 % |
+| `sucursal` | Sucursal de la OV (ej. ZONA 10, MAJADAS) | `U_SUCURSAL` de la OV, nombre en `@SUCURSAL_CCOSTO` | 100 % |
+| `tipo_sucursal` | `RETAIL`, `PROYECTOS`, `MAYOREO` o `NO APLICA` | `@SUCURSAL_CCOSTO` | 100 % |
+| `centro_costo` | Centro de costo de esa sucursal (ej. 101) | `@SUCURSAL_CCOSTO` | 100 % |
 
 No todas las sucursales son tiendas: ADMINISTRACIÓN (tipo `NO APLICA`), PROYECTOS y MAYOREO suman casi la mitad de los pedidos del 138. Para un mensaje del tipo "tu pedido de la tienda X", conviene usar `sucursal` solo cuando `tipo_sucursal` es `RETAIL`.
 
