@@ -283,12 +283,18 @@ router.get('/centros', async (req, res) => {
     try {
         const pool = getPool();
         // Incluye las tiendas (Tipo 'Tienda'): la pantalla las separa de los CEDIs.
+        // Sin los centros inactivos (Activo = 0, p. ej. Dimora mientras no esté en producción).
         let result;
         try {
             result = await pool.request().query(`
-                SELECT ID_Centro, Nombre, Pais, Codigo, ISNULL(Tipo, 'CEDI') AS Tipo FROM CentroDistribucion ORDER BY Pais, Nombre`);
+                SELECT ID_Centro, Nombre, Pais, Codigo, ISNULL(Tipo, 'CEDI') AS Tipo FROM CentroDistribucion WHERE Activo = 1 ORDER BY Pais, Nombre`);
         } catch (e) {
-            result = await pool.request().query(`SELECT ID_Centro, Nombre, Pais, Codigo, 'CEDI' AS Tipo FROM CentroDistribucion ORDER BY Pais, Nombre`);
+            try {
+                result = await pool.request().query(`
+                    SELECT ID_Centro, Nombre, Pais, Codigo, ISNULL(Tipo, 'CEDI') AS Tipo FROM CentroDistribucion ORDER BY Pais, Nombre`);
+            } catch (e2) {
+                result = await pool.request().query(`SELECT ID_Centro, Nombre, Pais, Codigo, 'CEDI' AS Tipo FROM CentroDistribucion ORDER BY Pais, Nombre`);
+            }
         }
         res.json(result.recordset);
     } catch (err) {

@@ -55,6 +55,10 @@ app.use(session({
     cookie: { maxAge: 8 * 60 * 60 * 1000 } // 8 hours
 }));
 
+// WMS DIMORA (antes de los archivos estáticos y de las rutas, para que también cubra public/wms): oculto mientras Dimora no esté en producción. Con WMS_DIMORA=1 en el .env se activa.
+app.use('/wms', (req, res, next) => process.env.WMS_DIMORA === '1' ? next() : res.redirect('/dashboard'));
+app.use('/api/wms', (req, res, next) => process.env.WMS_DIMORA === '1' ? next() : res.status(404).json({ error: 'WMS no activo' }));
+
 // Home page (public)
 app.get('/', (req, res) => {
     res.sendFile(path.join(__dirname, 'public', 'home.html'));
@@ -204,11 +208,11 @@ app.get('/gestion', requireAuthPage, requireCentro, requirePermisoPage('gestion'
 
 // HUB Escuintla (ID_Centro=3) prioriza desde gestión de rutas (inline), no con drag-drop.
 const CENTRO_ESCUINTLA = 3;
-app.get('/priorizacion', requireAuthPage, requireCentro, requirePermisoPage('priorizacion'), (req, res) => {
-    if (req.session.user.selectedCentro === CENTRO_ESCUINTLA) {
-        return res.redirect('/gestion');
-    }
-    res.sendFile(path.join(__dirname, 'public', 'priorizacion.html'));
+// Priorización de Rutas (drag-drop) ya no se usa: Escuintla prioriza en Gestión y el despacho
+// en el Plan de Despachos. La página redirige; el permiso 'priorizacion' sigue sirviendo para
+// lo demás (prioridad inline, editar cuadros, confirmar entregas).
+app.get('/priorizacion', requireAuthPage, requireCentro, (req, res) => {
+    res.redirect(req.session.user.selectedCentro === CENTRO_ESCUINTLA ? '/gestion' : '/dashboard');
 });
 
 app.get('/despacho', requireAuthPage, requireCentro, requirePermisoPage('despacho'), (req, res) => {

@@ -37,11 +37,11 @@ async function tiendasDe(pool, u) {
     const r = u.rol === 'Admin'
         ? await pool.request().query(`
             SELECT ID_Centro, Codigo, Nombre FROM dbo.CentroDistribucion
-            WHERE Tipo = 'Tienda' AND Pais = '${PAIS}' AND Codigo IS NOT NULL`)
+            WHERE Tipo = 'Tienda' AND Pais = '${PAIS}' AND Codigo IS NOT NULL AND ISNULL(Activo, 1) = 1`)
         : await pool.request().input('id', sql.Int, u.id).query(`
             SELECT c.ID_Centro, c.Codigo, c.Nombre FROM dbo.UsuarioCentro uc
             JOIN dbo.CentroDistribucion c ON c.ID_Centro = uc.ID_Centro
-            WHERE uc.ID_Usuario = @id AND c.Tipo = 'Tienda' AND c.Pais = '${PAIS}' AND c.Codigo IS NOT NULL`);
+            WHERE uc.ID_Usuario = @id AND c.Tipo = 'Tienda' AND c.Pais = '${PAIS}' AND c.Codigo IS NOT NULL AND ISNULL(c.Activo, 1) = 1`);
     return r.recordset
         .map(x => ({ id: x.ID_Centro, codigo: String(x.Codigo).trim(), nombre: x.Nombre }))
         .filter(t => RX_BODEGA.test(t.codigo));

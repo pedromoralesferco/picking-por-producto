@@ -117,18 +117,17 @@ router.post('/login', loginLimiter, async (req, res) => {
             permisos = permResult.recordset.map(r => r.Modulo);
         }
 
-        // Get centros del usuario
-        let centros = [];
-        if (user.Rol === 'Admin') {
-            const centroResult = await pool.request()
-                .query(`SELECT ID_Centro FROM CentroDistribucion`);
-            centros = centroResult.recordset.map(r => r.ID_Centro);
-        } else {
-            const centroResult = await pool.request()
-                .input('userId', sql.Int, user.ID_Usuario)
-                .query(`SELECT ID_Centro FROM UsuarioCentro WHERE ID_Usuario = @userId`);
-            centros = centroResult.recordset.map(r => r.ID_Centro);
-        }
+        // Get centros del usuario (solo los activos: CentroDistribucion.Activo = 1).
+        // Sin la columna Activo (antes de sql/Centros_02_Activo.sql), todos como antes.
+        const leerCentros = (soloActivos) => user.Rol === 'Admin'
+            ? pool.request().query(`SELECT ID_Centro FROM CentroDistribucion ${soloActivos ? 'WHERE Activo = 1' : ''}`)
+            : pool.request().input('userId', sql.Int, user.ID_Usuario).query(`
+                SELECT uc.ID_Centro FROM UsuarioCentro uc
+                ${soloActivos ? 'JOIN CentroDistribucion c ON c.ID_Centro = uc.ID_Centro AND c.Activo = 1' : ''}
+                WHERE uc.ID_Usuario = @userId`);
+        let centroResult;
+        try { centroResult = await leerCentros(true); } catch (e) { centroResult = await leerCentros(false); }
+        const centros = centroResult.recordset.map(r => r.ID_Centro);
 
         // Auto-select if only one centro
         let selectedCentro = null;

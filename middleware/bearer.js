@@ -70,8 +70,11 @@ async function cargarUsuario(email) {
             FROM UsuarioCentro uc JOIN CentroDistribucion c ON c.ID_Centro = uc.ID_Centro
             WHERE uc.ID_Usuario = @id ${filtroTipo}`);
     let cen;
-    try { cen = await leerCentros(`AND ISNULL(c.Tipo, 'CEDI') <> 'Tienda'`); }
-    catch (e) { cen = await leerCentros(''); }
+    try { cen = await leerCentros(`AND ISNULL(c.Tipo, 'CEDI') <> 'Tienda' AND c.Activo = 1`); }
+    catch (e) {
+        try { cen = await leerCentros(`AND ISNULL(c.Tipo, 'CEDI') <> 'Tienda'`); }
+        catch (e2) { cen = await leerCentros(''); }
+    }
     return {
         id: user.ID_Usuario,
         usuario: user.NombreUsuario,

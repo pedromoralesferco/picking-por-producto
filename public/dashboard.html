@@ -250,16 +250,9 @@
                 });
             }
 
-            // Escuintla (ID_Centro=3) prioriza desde Gestión de Picking (inline), no con el drag-drop.
-            if ((isAdmin || permisos.includes('priorizacion')) && currentUser.selectedCentro !== 3) {
-                modules.push({
-                    href: '/priorizacion',
-                    icon: 'bi-sort-numeric-down',
-                    iconClass: 'priorizacion',
-                    title: 'Priorizacion de Rutas',
-                    desc: 'Ordenar rutas pendientes por prioridad.'
-                });
-            }
+            // "Priorización de Rutas" ya no se muestra: Escuintla prioriza el picking inline en
+            // Gestión y el despacho en el Plan de Despachos; en El Salvador y Honduras no se
+            // usaba (0 rutas con prioridad en 30 días, revisado el 2026-12-08).
 
             if (isAdmin || permisos.includes('planificador')) {
                 modules.push({
@@ -321,15 +314,8 @@
                 });
             }
 
-            if (isAdmin || permisos.includes('wms_picking')) {
-                modules.push({
-                    href: '/wms',
-                    icon: 'bi-box-seam',
-                    iconClass: 'wms',
-                    title: 'WMS DIMORA',
-                    desc: 'Gestion de bodega: picking, ingreso, traslados e inventario.'
-                });
-            }
+            // "WMS DIMORA" oculto: Dimora todavía no está en producción. Se vuelve a mostrar
+            // cuando se active (y con WMS_DIMORA=1 en el .env, ver server.js).
 
             if (isAdmin) {
                 modules.push({

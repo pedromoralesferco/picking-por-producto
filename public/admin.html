@@ -566,6 +566,7 @@
                         <label><input type="checkbox" id="permReportesOper" value="reportes_operativo"> Reportes operativo (transporte)</label>
                         <label><input type="checkbox" id="permPlanificacion" value="planificacion"> Planificacion con Claude (conector MCP, solo lectura)</label>
                         <label><input type="checkbox" id="permRutasLocales" value="rutas_locales"> Rutas Locales (entregas por bodega)</label>
+                        <label><input type="checkbox" id="permCargarRutas" value="planificador"> Cargar Rutas (subir plantilla al staging y correr el robot)</label>
                     </div>
                     <p class="hint">Los Admin tienen acceso a todo automaticamente</p>
                 </div>
@@ -837,6 +838,7 @@
             document.getElementById('permReportesOper').checked = user ? user.permisos.includes('reportes_operativo') : false;
             document.getElementById('permPlanificacion').checked = user ? user.permisos.includes('planificacion') : false;
             document.getElementById('permRutasLocales').checked = user ? user.permisos.includes('rutas_locales') : false;
+            document.getElementById('permCargarRutas').checked = user ? user.permisos.includes('planificador') : false;
             tiendasSel = new Set(user ? (user.centros || []).filter(id => tiendas.some(t => t.ID_Centro === id)) : []);
             document.getElementById('tiendaBuscar').value = '';
             pintarTiendas();
@@ -907,6 +909,7 @@
             if (document.getElementById('permReportesOper').checked) data.permisos.push('reportes_operativo');
             if (document.getElementById('permPlanificacion').checked) data.permisos.push('planificacion');
             if (document.getElementById('permRutasLocales').checked) data.permisos.push('rutas_locales');
+            if (document.getElementById('permCargarRutas').checked) data.permisos.push('planificador');
             data.email = document.getElementById('userEmail').value.trim();
             // Con tiendas asignadas, el permiso de Rutas Locales va incluido.
             if (tiendasSel.size && !data.permisos.includes('rutas_locales')) data.permisos.push('rutas_locales');
