@@ -179,6 +179,8 @@
                     return;
                 }
 
+                // El servidor indica a dónde entra cada usuario (tienda → Rutas Locales).
+                if (data.inicio) { window.location.href = data.inicio; return; }
                 // If user has multiple centros and none selected, go to selection
                 const user = data.user || {};
                 if (!user.selectedCentro && user.centros && user.centros.length > 1) {

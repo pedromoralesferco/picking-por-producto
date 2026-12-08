@@ -2,12 +2,42 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const { getPool, sql } = require('../db');
 const { requireAdmin } = require('../middleware/auth');
+const { BODEGAS_RUTAS_LOCALES } = require('../config/rutas-locales');
 const router = express.Router();
 
 // All routes require Admin role
 router.use(requireAdmin);
 
 // ── Usuarios CRUD ──
+
+// Bodegas de Rutas Locales de un usuario. Solo se tocan si el cuerpo trae la lista
+// (p. ej. reactivar un usuario no la manda y no debe borrarle sus bodegas).
+// '*' = todas las bodegas.
+async function guardarBodegas(pool, userId, bodegas) {
+    if (!Array.isArray(bodegas)) return;
+    const lista = [...new Set(bodegas.map(b => String(b).trim()).filter(b => b === '*' || BODEGAS_RUTAS_LOCALES.includes(b)))];
+    const final = lista.includes('*') ? ['*'] : lista;
+    await pool.request().input('id', sql.Int, userId).query(`DELETE FROM UsuarioBodega WHERE ID_Usuario = @id`);
+    for (const b of final) {
+        await pool.request().input('id', sql.Int, userId).input('b', sql.NVarChar(10), b)
+            .query(`INSERT INTO UsuarioBodega (ID_Usuario, WhsCode) VALUES (@id, @b)`);
+    }
+}
+
+// GET /api/admin/bodegas — bodegas que se pueden asignar en Rutas Locales: solo las de
+// config/rutas-locales.js, con su nombre de SAP (Guatemala).
+router.get('/bodegas', async (req, res) => {
+    try {
+        const lista = BODEGAS_RUTAS_LOCALES.filter(b => /^[A-Za-z0-9-]{1,8}$/.test(b)).map(b => `''${b}''`).join(',');
+        const r = await getPool().request().query(`
+            SELECT * FROM OPENQUERY([server-sql], 'SELECT WhsCode, WhsName FROM sboferco.dbo.OWHS WITH (NOLOCK) WHERE Inactive = ''N'' AND WhsCode IN (${lista})')`);
+        res.json(r.recordset.map(b => ({ codigo: String(b.WhsCode).trim(), nombre: b.WhsName }))
+            .sort((a, b) => a.codigo.localeCompare(b.codigo, 'es', { numeric: true })));
+    } catch (err) {
+        console.error('GET /api/admin/bodegas error:', err);
+        res.status(500).json({ error: 'No se pudieron leer las bodegas de SAP' });
+    }
+});
 
 // Correo de Microsoft del usuario (lo usa el conector de Planificación para
 // reconocerlo). Vacío → NULL; único entre usuarios.
@@ -53,10 +83,18 @@ router.get('/usuarios', async (req, res) => {
             centroMap[c.ID_Usuario].push(c.ID_Centro);
         }
 
+        // Bodegas (Rutas Locales). Si la tabla aún no existe, se sigue sin ellas.
+        const bodegaMap = {};
+        try {
+            const b = await pool.request().query(`SELECT ID_Usuario, WhsCode FROM UsuarioBodega`);
+            for (const x of b.recordset) (bodegaMap[x.ID_Usuario] = bodegaMap[x.ID_Usuario] || []).push(String(x.WhsCode).trim());
+        } catch (e) { /* sin sql/RutasLocales_01_Schema.sql */ }
+
         const result = users.recordset.map(u => ({
             ...u,
             permisos: permMap[u.ID_Usuario] || [],
-            centros: centroMap[u.ID_Usuario] || []
+            centros: centroMap[u.ID_Usuario] || [],
+            bodegas: bodegaMap[u.ID_Usuario] || []
         }));
 
         res.json(result);
@@ -125,6 +163,8 @@ router.post('/usuarios', async (req, res) => {
             }
         }
 
+        await guardarBodegas(pool, userId, req.body.bodegas);
+
         res.json({ ok: true, id: userId });
     } catch (err) {
         console.error('POST /api/admin/usuarios error:', err);
@@ -192,6 +232,8 @@ router.put('/usuarios/:id', async (req, res) => {
                     .query(`INSERT INTO UsuarioCentro (ID_Usuario, ID_Centro) VALUES (@userId, @idCentro)`);
             }
         }
+
+        await guardarBodegas(pool, id, req.body.bodegas);
 
         res.json({ ok: true });
     } catch (err) {

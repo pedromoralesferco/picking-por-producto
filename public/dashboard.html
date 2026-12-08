@@ -301,6 +301,16 @@
                 });
             }
 
+            if (isAdmin || permisos.includes('rutas_locales')) {
+                modules.push({
+                    href: '/rutas-locales',
+                    icon: 'bi-truck-front',
+                    iconClass: 'despacho',
+                    title: 'Rutas Locales',
+                    desc: 'Entregas por bodega: ruta y flete local por planificar.'
+                });
+            }
+
             if (isAdmin || permisos.includes('pase-salida')) {
                 modules.push({
                     href: '/pase-salida',

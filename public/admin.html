@@ -550,6 +550,7 @@
                     <label>Rol</label>
                     <select id="userRol" onchange="togglePermisos()">
                         <option value="Supervisor">Supervisor</option>
+                        <option value="Tienda">Tienda (solo Rutas Locales)</option>
                         <option value="Admin">Admin</option>
                     </select>
                 </div>
@@ -564,13 +565,21 @@
                         <label><input type="checkbox" id="permReportesComercial" value="reportes_comercial"> Reportes comercial — gerente de tienda (sin escalar)</label>
                         <label><input type="checkbox" id="permReportesOper" value="reportes_operativo"> Reportes operativo (transporte)</label>
                         <label><input type="checkbox" id="permPlanificacion" value="planificacion"> Planificacion con Claude (conector MCP, solo lectura)</label>
+                        <label><input type="checkbox" id="permRutasLocales" value="rutas_locales"> Rutas Locales (entregas por bodega)</label>
                     </div>
                     <p class="hint">Los Admin tienen acceso a todo automaticamente</p>
                 </div>
                 <div class="form-group" id="centrosGroup">
                     <label>Centros de Distribucion</label>
                     <div class="checkbox-group" id="centrosCheckboxes" style="flex-wrap:wrap"></div>
-                    <p class="hint">Los Admin ven todos los centros automaticamente</p>
+                    <p class="hint">Los Admin ven todos los centros automaticamente. Un usuario de tienda no lleva centros: entra directo a Rutas Locales.</p>
+                </div>
+                <div class="form-group" id="bodegasGroup">
+                    <label>Bodegas (Rutas Locales)</label>
+                    <label style="display:flex;align-items:center;gap:0.45rem;font-weight:600;text-transform:none;letter-spacing:0;margin:0.2rem 0 0.4rem"><input type="checkbox" id="bodegaTodas" onchange="pintarBodegas()" style="width:auto;margin:0"> Todas las bodegas (planificador central)</label>
+                    <input type="text" id="bodegaBuscar" placeholder="Buscar bodega por codigo o nombre..." oninput="pintarBodegas()" style="margin-bottom:0.4rem">
+                    <div class="checkbox-group vertical" id="bodegasCheckboxes" style="max-height:180px;overflow:auto;border:1px solid #e3e5e8;border-radius:6px;padding:0.4rem 0.6rem"></div>
+                    <p class="hint" id="bodegasHint">Las bodegas que este usuario ve en Rutas Locales</p>
                 </div>
             </div>
             <div class="modal-footer">
@@ -714,7 +723,8 @@
                         (u.permisos.length ? u.permisos.map(p => `<span class="badge badge-permiso">${p}</span>`).join(' ') :
                         '<span style="color:#999;font-size:0.78rem">Ninguno</span>')}</td>
                     <td>${u.Rol === 'Admin' ? '<span style="color:#999;font-size:0.78rem">Todos</span>' :
-                        (u.centros && u.centros.length ? u.centros.map(id => `<span class="badge badge-permiso">${esc(centroNames[id] || id)}</span>`).join(' ') :
+                        ((u.centros && u.centros.length ? u.centros.map(id => `<span class="badge badge-permiso">${esc(centroNames[id] || id)}</span>`).join(' ') : '') +
+                         (u.bodegas && u.bodegas.length ? ' ' + (u.bodegas.includes('*') ? '<span class="badge badge-permiso">Todas las bodegas</span>' : u.bodegas.map(b => `<span class="badge badge-permiso">Bodega ${esc(b)}</span>`).join(' ')) : '') ||
                         '<span style="color:#999;font-size:0.78rem">Ninguno</span>')}</td>
                     <td><span class="badge ${u.Activo ? 'badge-active' : 'badge-inactive'}">${u.Activo ? 'Activo' : 'Inactivo'}</span></td>
                     <td class="actions">
@@ -817,6 +827,11 @@
             document.getElementById('permReportesComercial').checked = user ? user.permisos.includes('reportes_comercial') : false;
             document.getElementById('permReportesOper').checked = user ? user.permisos.includes('reportes_operativo') : false;
             document.getElementById('permPlanificacion').checked = user ? user.permisos.includes('planificacion') : false;
+            document.getElementById('permRutasLocales').checked = user ? user.permisos.includes('rutas_locales') : false;
+            bodegasSel = new Set(user ? (user.bodegas || []).filter(b => b !== '*') : []);
+            document.getElementById('bodegaTodas').checked = !!(user && (user.bodegas || []).includes('*'));
+            document.getElementById('bodegaBuscar').value = '';
+            cargarBodegas();
             document.getElementById('userEmail').value = user ? (user.Email || '') : '';
 
             // Populate centros checkboxes
@@ -838,7 +853,35 @@
             const rol = document.getElementById('userRol').value;
             const isAdmin = rol === 'Admin';
             document.getElementById('permisosGroup').style.opacity = isAdmin ? '0.5' : '1';
-            document.getElementById('centrosGroup').style.opacity = isAdmin ? '0.5' : '1';
+            document.getElementById('centrosGroup').style.opacity = (isAdmin || rol === 'Tienda') ? '0.5' : '1';
+            document.getElementById('bodegasGroup').style.opacity = isAdmin ? '0.5' : '1';
+            // Rol Tienda: su único módulo es Rutas Locales
+            if (rol === 'Tienda') document.getElementById('permRutasLocales').checked = true;
+        }
+
+        // ── Bodegas de Rutas Locales ──
+        let bodegasSAP = null, bodegasSel = new Set();
+        async function cargarBodegas() {
+            if (!bodegasSAP) {
+                document.getElementById('bodegasCheckboxes').innerHTML = '<span style="color:#999;font-size:0.8rem">Cargando bodegas de SAP...</span>';
+                try { const r = await fetch('/api/admin/bodegas'); bodegasSAP = r.ok ? await r.json() : []; }
+                catch (e) { bodegasSAP = []; }
+            }
+            pintarBodegas();
+        }
+        function pintarBodegas() {
+            const cont = document.getElementById('bodegasCheckboxes');
+            const todas = document.getElementById('bodegaTodas').checked;
+            document.getElementById('bodegaBuscar').disabled = todas;
+            cont.style.opacity = todas ? '0.45' : '1';
+            if (!bodegasSAP || !bodegasSAP.length) { cont.innerHTML = '<span style="color:#999;font-size:0.8rem">No se pudieron leer las bodegas de SAP.</span>'; return; }
+            const q = document.getElementById('bodegaBuscar').value.trim().toLowerCase();
+            const lista = bodegasSAP.filter(b => !q || b.codigo.toLowerCase().includes(q) || String(b.nombre || '').toLowerCase().includes(q))
+                .sort((a, b) => (bodegasSel.has(b.codigo) - bodegasSel.has(a.codigo)));
+            cont.innerHTML = lista.slice(0, 150).map(b => `<label><input type="checkbox" class="bodegaCb" value="${esc(b.codigo)}" ${bodegasSel.has(b.codigo) ? 'checked' : ''} ${todas ? 'disabled' : ''}
+                onchange="this.checked ? bodegasSel.add(this.value) : bodegasSel.delete(this.value); document.getElementById('bodegasHint').textContent = bodegasSel.size + ' bodega(s) seleccionada(s)'"> ${esc(b.codigo)} · ${esc(b.nombre || '')}</label>`).join('')
+                || '<span style="color:#999;font-size:0.8rem">Ninguna bodega coincide.</span>';
+            document.getElementById('bodegasHint').textContent = todas ? 'Ve todas las bodegas' : (bodegasSel.size ? bodegasSel.size + ' bodega(s) seleccionada(s)' : 'Las bodegas que este usuario ve en Rutas Locales');
         }
 
         async function saveUser() {
@@ -859,7 +902,10 @@
             if (document.getElementById('permReportesComercial').checked) data.permisos.push('reportes_comercial');
             if (document.getElementById('permReportesOper').checked) data.permisos.push('reportes_operativo');
             if (document.getElementById('permPlanificacion').checked) data.permisos.push('planificacion');
+            if (document.getElementById('permRutasLocales').checked) data.permisos.push('rutas_locales');
             data.email = document.getElementById('userEmail').value.trim();
+            // Solo se manda la lista de bodegas si se alcanzó a cargar (si SAP no respondió, no se borran las que tenga).
+            if (bodegasSAP && bodegasSAP.length) data.bodegas = document.getElementById('bodegaTodas').checked ? ['*'] : [...bodegasSel];
 
             data.centros = [];
             document.querySelectorAll('.centroCb:checked').forEach(cb => {

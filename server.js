@@ -150,6 +150,20 @@ try {
     console.error('AVISO: Escalamientos deshabilitado (fallo al cargar el modulo):', err.message);
 }
 
+// Rutas Locales (blindado): cada bodega/tienda planifica sus entregas de ruta y flete local.
+// No pide centro: el acceso es por bodega (UsuarioBodega), así las tiendas no llenan la
+// selección de centro del login.
+try {
+    const rutasLocalesApi = require('./routes/rutas-locales-api');
+    app.use('/api/rutas-locales', rutasLocalesApi);
+    app.get('/rutas-locales', requireAuthPage, requirePermisoPage('rutas_locales'), (req, res) => {
+        res.sendFile(path.join(__dirname, 'public', 'rutas-locales.html'));
+    });
+    console.log('Modulo Rutas Locales cargado.');
+} catch (err) {
+    console.error('AVISO: Rutas Locales deshabilitado (fallo al cargar el modulo):', err.message);
+}
+
 // Planificación (conector MCP "Ferco Planificación", blindado): API de lectura
 // autenticada por pase (Bearer de Supabase Auth), no por sesión.
 try {

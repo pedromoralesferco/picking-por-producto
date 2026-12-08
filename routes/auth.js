@@ -95,7 +95,7 @@ router.post('/login', loginLimiter, async (req, res) => {
         let permisos = [];
         if (user.Rol === 'Admin') {
             permisos = ['priorizacion', 'gestion', 'despacho', 'pase-salida',
-                        'reportes', 'reportes_operativo',
+                        'reportes', 'reportes_operativo', 'rutas_locales',
                         'wms_picking', 'wms_ingreso', 'wms_traslados', 'wms_config'];
         } else {
             const permResult = await pool.request()
@@ -136,6 +136,14 @@ router.post('/login', loginLimiter, async (req, res) => {
             }
         }
 
+        // Página de inicio. Un usuario de tienda (Rutas Locales y ningún centro de
+        // distribución) entra directo a su módulo: no pasa por la selección de centro
+        // ni por el dashboard, así abrir usuarios para todas las tiendas no agrega
+        // opciones al login de nadie.
+        let inicio = '/dashboard';
+        if (user.Rol !== 'Admin' && centros.length === 0 && permisos.includes('rutas_locales')) inicio = '/rutas-locales';
+        else if (!selectedCentro && centros.length > 1) inicio = '/select-centro';
+
         req.session.user = {
             id: user.ID_Usuario,
             nombreUsuario: user.NombreUsuario,
@@ -151,6 +159,7 @@ router.post('/login', loginLimiter, async (req, res) => {
 
         res.json({
             ok: true,
+            inicio,
             user: {
                 nombre: user.Nombre,
                 rol: user.Rol,
