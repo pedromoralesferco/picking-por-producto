@@ -22,13 +22,16 @@ SAP + Picking_Management ──(sync_notif.ps1 cada 10 min)──► Supabase no
 | `sql/Notif_01_Schema_y_SPs.sql` | SSMS, `Picking_Management` | Tabla `NotifPedido` + `SP_NotifDetectarSAP` + `SP_NotifHitos` |
 | `sql/Notif_02_Login.sql` | SSMS | Login `app_sacwhatsapp` con permisos mínimos |
 | `sql/Notif_03_Condiciones_Detalle.sql` | SSMS, `Picking_Management` | Condiciones de entrega + detalle del pedido (reemplaza `SP_NotifDetectarSAP` con `CREATE OR ALTER`) |
+| `sql/Notif_04_Sucursal.sql` | SSMS, `Picking_Management` | Sucursal, tipo de sucursal y centro de costo (`@SUCURSAL_CCOSTO`); reemplaza el SP de Notif_03 |
 | `supabase/notif_01_schema.sql` | Supabase (ya aplicado) | Esquema `notif`: catálogo, `pedido`, `evento`, funciones |
 | `supabase/notif_04_vendedor_y_vista.sql` | Supabase (ya aplicado) | Vendedor, `fecha_estado`, vista `v_pedidos_activos` |
 | `supabase/notif_02_usuario_n8n.sql` | Supabase (ya aplicado) | Usuario `notif_n8n` de solo lectura + funciones de envío |
 | `supabase/notif_05_silencioso_y_antiguedad.sql` | Supabase (ya aplicado) | Modo silencioso a prueba de olvidos + avisos de máx. 6 h |
 | `supabase/notif_06_almacen_en_vista.sql` | Supabase (ya aplicado) | Columna `almacen` en la vista |
 | `supabase/notif_07_condiciones_y_detalle.sql` | Supabase (ya aplicado) | Detalle del pedido, condiciones de entrega y `mapa_url` |
+| `supabase/notif_08_sucursal.sql` | Supabase (ya aplicado) | `sucursal`, `tipo_sucursal`, `centro_costo` |
 | `supabase/notif_03_prueba.sql` | Supabase | Prueba de humo (pedido ficticio `ZZ`, se borra solo) |
+| `notif/generar_pdf.py` | Cualquier PC con Python | Regenera el PDF del instructivo desde el `.md` |
 | `notif/sync_notif.ps1` | Servidor del app | El sync |
 | `notif/instalar_tarea.ps1` | Servidor del app | Registra la tarea `\Ferco\SACWhatsappSync` |
 

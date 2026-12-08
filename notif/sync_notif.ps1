@@ -196,10 +196,7 @@ try {
         $cmd = $cn.CreateCommand()
         $cmd.CommandTimeout = 120
         $cmd.CommandText = @"
-SELECT TOP 500 Pais, DocType, DocNum, ClienteNombre, Celular, VendedorNombre, VendedorEmail, Direccion, FechaEntrega, Almacen,
-       CuadroActual, Placa, FechaRecibido, FechaPlanificado, FechaPickingInicio, FechaPickingFin,
-       FechaDespacho, FechaCancelado, Silencioso, HashActual,
-       InstEntrega, Comentarios, TonMax, Montacarga, Cuadrilla, Latitud, Longitud, Detalle
+SELECT TOP 500 *
 FROM dbo.NotifPedido
 WHERE Pais IN ($listaPaises) AND (HashSync IS NULL OR HashSync <> HashActual)
 ORDER BY FechaRecibido
@@ -208,6 +205,10 @@ ORDER BY FechaRecibido
         (New-Object System.Data.SqlClient.SqlDataAdapter $cmd).Fill($dt) | Out-Null
         if ($dt.Rows.Count -eq 0) { break }
 
+        # Columnas que se agregaron despues (Notif_03, Notif_04): si todavia no
+        # existen en NotifPedido, van como null y el script sigue funcionando.
+        $cols = $dt.Columns
+        function Opc($r, [string]$c) { if ($cols.Contains($c)) { Val $r[$c] } else { $null } }
         $filas = @(foreach ($r in $dt.Rows) {
             $cel = Normalizar-Celular ([string](Val $r.Celular)) $r.Pais
             if (-not $cel) { $sinCelular++ }
@@ -234,14 +235,18 @@ ORDER BY FechaRecibido
                 fecha_cancelado      = Iso $r.FechaCancelado
                 silencioso           = [bool]$r.Silencioso
                 # condiciones de entrega y detalle (Detalle ya es JSON: va como texto)
-                instrucciones_entrega = Val $r.InstEntrega
-                comentarios           = Val $r.Comentarios
-                ton_max               = if ($r.TonMax -is [DBNull]) { $null } else { ([decimal]$r.TonMax).ToString($inv) }
-                requiere_montacarga   = SiNo $r.Montacarga
-                requiere_cuadrilla    = SiNo $r.Cuadrilla
-                latitud               = Val $r.Latitud
-                longitud              = Val $r.Longitud
-                detalle               = Val $r.Detalle
+                instrucciones_entrega = Opc $r 'InstEntrega'
+                comentarios           = Opc $r 'Comentarios'
+                ton_max               = $(if ($null -eq (Opc $r 'TonMax')) { $null } else { ([decimal](Opc $r 'TonMax')).ToString($inv) })
+                requiere_montacarga   = SiNo (Opc $r 'Montacarga')
+                requiere_cuadrilla    = SiNo (Opc $r 'Cuadrilla')
+                latitud               = Opc $r 'Latitud'
+                longitud              = Opc $r 'Longitud'
+                detalle               = Opc $r 'Detalle'
+                # sucursal (Notif_04)
+                centro_costo          = Opc $r 'CentroCosto'
+                sucursal              = Opc $r 'Sucursal'
+                tipo_sucursal         = Opc $r 'TipoSucursal'
             }
         })
         $json = ConvertTo-Json -InputObject @{ filas = $filas; silencioso = [bool]$Silencioso } -Depth 5 -Compress
