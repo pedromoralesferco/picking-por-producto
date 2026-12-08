@@ -141,25 +141,28 @@
     try {
       yo = await api('/api/auth/me');
       $('quien').textContent = yo.nombre || '';
-      // Usuario solo de tienda: sin dashboard detrás, el botón de volver no tiene a dónde ir.
-      const soloTienda = yo.rol !== 'Admin' && (!yo.centros || !yo.centros.length);
-      if (soloTienda) { $('volver').style.display = 'none'; $('salir').style.display = ''; }
+      // Usuario solo de tiendas: no tiene dashboard de CEDI detrás; el botón de volver
+      // lo lleva a elegir otra tienda (si tiene varias) y aparece "Salir".
+      if (yo.soloTiendas) {
+        $('salir').style.display = '';
+        if (yo.centros && yo.centros.length > 1) $('volver').href = '/select-centro?change'; else $('volver').style.display = 'none';
+      }
       const r = await api('/api/rutas-locales/bodegas');
       bodegas = r.bodegas;
-      $('rol').textContent = r.todas ? 'Todas las bodegas' : (bodegas.length === 1 ? '' : bodegas.length + ' bodegas');
+      $('rol').textContent = bodegas.length > 1 ? bodegas.length + ' tiendas' : '';
       if (!bodegas.length) {
-        $('aviso').innerHTML = `<div class="aviso">${r.todas ? 'Ninguna bodega tiene entregas pendientes de ruta o flete local.' : 'Tu usuario no tiene bodegas asignadas. Pide al administrador que te asigne la tuya.'}</div>`;
+        $('aviso').innerHTML = '<div class="aviso">Tu usuario no tiene tiendas asignadas. Pide al administrador que te asigne la tuya.</div>';
         $('filas').innerHTML = ''; return;
       }
       const guardada = bodegaGuardada();
-      bodega = (bodegas.find(b => b.codigo === guardada) || bodegas[0]).codigo;
+      bodega = (bodegas.find(b => b.codigo === r.seleccionada) || bodegas.find(b => b.codigo === guardada) || bodegas[0]).codigo;
       pintarSelector();
       await cargar();
     } catch (e) { $('aviso').innerHTML = `<div class="aviso">${esc(e.message)}</div>`; }
   }
   function pintarSelector() {
     if (bodegas.length === 1) { $('bodegaSel').innerHTML = `<span class="bodega-fija">${esc(bodegas[0].codigo)} · ${esc(bodegas[0].nombre)}</span>`; return; }
-    $('bodegaSel').innerHTML = `<select id="selBodega" aria-label="Bodega">${bodegas.map(b =>
+    $('bodegaSel').innerHTML = `<select id="selBodega" aria-label="Tienda">${bodegas.map(b =>
       `<option value="${esc(b.codigo)}" ${b.codigo === bodega ? 'selected' : ''}>${esc(b.codigo)} · ${esc(b.nombre)} (${b.pedidos})</option>`).join('')}</select>`;
     $('selBodega').addEventListener('change', e => { bodega = e.target.value; guardarBodega(bodega); cargar(); });
   }
@@ -188,7 +191,7 @@
       <div class="res ${venc ? 'rojo' : ''}"><b>${num(venc)}</b><span>Con fecha de entrega vencida</span></div>
       <div class="res"><b>${num(kg / 1000, 1)} t</b><span>Peso total</span></div>
       <div class="res"><b>${num(conTr)}</b><span>Llegaron por traslado</span></div>`;
-    if (!lista.length) { $('filas').innerHTML = `<tr><td colspan="7" class="vacio">${pedidos.length ? 'Ningún pedido coincide con la búsqueda.' : 'Esta bodega no tiene entregas pendientes de ruta o flete local.'}</td></tr>`; return; }
+    if (!lista.length) { $('filas').innerHTML = `<tr><td colspan="7" class="vacio">${pedidos.length ? 'Ningún pedido coincide con la búsqueda.' : 'Esta tienda no tiene entregas pendientes de ruta o flete local.'}</td></tr>`; return; }
     $('filas').innerHTML = lista.map(p => {
       const vencida = dia(p.fechaEntrega) < hoy;
       const tr = p.tr ? `<span class="tr-num">${esc(p.tr.numero)}</span><small>${p.tr.llego ? 'Llegó ' + fecha(p.tr.llego) : 'En camino desde ' + esc(p.tr.origen)}</small>` : '<span class="tr-sin">—</span>';

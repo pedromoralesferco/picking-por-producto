@@ -150,9 +150,8 @@ try {
     console.error('AVISO: Escalamientos deshabilitado (fallo al cargar el modulo):', err.message);
 }
 
-// Rutas Locales (blindado): cada bodega/tienda planifica sus entregas de ruta y flete local.
-// No pide centro: el acceso es por bodega (UsuarioBodega), así las tiendas no llenan la
-// selección de centro del login.
+// Rutas Locales (blindado): cada tienda planifica sus entregas de ruta y flete local.
+// Las tiendas son centros de tipo 'Tienda'; la página no exige centro de distribución.
 try {
     const rutasLocalesApi = require('./routes/rutas-locales-api');
     app.use('/api/rutas-locales', rutasLocalesApi);

@@ -61,12 +61,17 @@ async function cargarUsuario(email) {
     const esAdmin = user.Rol === 'Admin';
     const perm = await pool.request().input('id', sql.Int, user.ID_Usuario)
         .query(`SELECT Modulo FROM UsuarioPermiso WHERE ID_Usuario = @id`);
-    const cen = esAdmin
-        ? await pool.request().query(`SELECT c.ID_Centro, c.Nombre, c.Pais, c.Codigo, ${ALCANCE_SQL} AS Alcance FROM CentroDistribucion c`)
-        : await pool.request().input('id', sql.Int, user.ID_Usuario).query(`
+    // Solo centros de distribución: las tiendas (Tipo 'Tienda') son de Rutas Locales, no del
+    // conector. Si la columna Tipo aún no existe, se leen todos como antes.
+    const leerCentros = (filtroTipo) => esAdmin
+        ? pool.request().query(`SELECT c.ID_Centro, c.Nombre, c.Pais, c.Codigo, ${ALCANCE_SQL} AS Alcance FROM CentroDistribucion c WHERE 1 = 1 ${filtroTipo}`)
+        : pool.request().input('id', sql.Int, user.ID_Usuario).query(`
             SELECT c.ID_Centro, c.Nombre, c.Pais, c.Codigo, ${ALCANCE_SQL} AS Alcance
             FROM UsuarioCentro uc JOIN CentroDistribucion c ON c.ID_Centro = uc.ID_Centro
-            WHERE uc.ID_Usuario = @id`);
+            WHERE uc.ID_Usuario = @id ${filtroTipo}`);
+    let cen;
+    try { cen = await leerCentros(`AND ISNULL(c.Tipo, 'CEDI') <> 'Tienda'`); }
+    catch (e) { cen = await leerCentros(''); }
     return {
         id: user.ID_Usuario,
         usuario: user.NombreUsuario,

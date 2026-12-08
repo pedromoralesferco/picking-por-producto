@@ -5,6 +5,19 @@ const { ipKeyGenerator } = rateLimit;
 const { getPool, sql } = require('../db');
 const router = express.Router();
 
+// Tipo de cada centro ('CEDI' | 'Tienda'). Si la columna aún no existe (código desplegado
+// antes de sql/RutasLocales_01_Schema.sql), todos se tratan como CEDI y el login sigue igual.
+async function tiposDeCentros(pool, ids) {
+    const lista = (ids || []).map(n => parseInt(n)).filter(Number.isInteger);
+    if (!lista.length) return {};
+    try {
+        const r = await pool.request().query(`SELECT ID_Centro, Tipo FROM CentroDistribucion WHERE ID_Centro IN (${lista.join(',')})`);
+        return Object.fromEntries(r.recordset.map(x => [x.ID_Centro, x.Tipo || 'CEDI']));
+    } catch (e) {
+        return Object.fromEntries(lista.map(id => [id, 'CEDI']));
+    }
+}
+
 // Rate limiting: max 10 intentos POR USUARIO cada 15 minutos (no por IP,
 // para no bloquear a toda una oficina que comparte IP).
 const loginLimiter = rateLimit({
@@ -122,6 +135,8 @@ router.post('/login', loginLimiter, async (req, res) => {
         let selectedPais = null;
         let selectedCentroCodigo = null;
         let selectedModo = null;
+        const tipos = await tiposDeCentros(pool, centros);
+        const soloTiendas = centros.length > 0 && centros.every(id => tipos[id] === 'Tienda');
         if (centros.length === 1) {
             selectedCentro = centros[0];
             const centroInfo = await pool.request()
@@ -136,12 +151,12 @@ router.post('/login', loginLimiter, async (req, res) => {
             }
         }
 
-        // Página de inicio. Un usuario de tienda (Rutas Locales y ningún centro de
-        // distribución) entra directo a su módulo: no pasa por la selección de centro
-        // ni por el dashboard, así abrir usuarios para todas las tiendas no agrega
-        // opciones al login de nadie.
+        // Página de inicio. Las tiendas son centros de tipo 'Tienda': un usuario con una
+        // sola tienda entra directo a Rutas Locales; con varias, elige en la selección de
+        // centro (que agrupa CEDIs arriba y tiendas abajo).
+        const selectedTipo = selectedCentro ? (tipos[selectedCentro] || 'CEDI') : null;
         let inicio = '/dashboard';
-        if (user.Rol !== 'Admin' && centros.length === 0 && permisos.includes('rutas_locales')) inicio = '/rutas-locales';
+        if (selectedTipo === 'Tienda') inicio = '/rutas-locales';
         else if (!selectedCentro && centros.length > 1) inicio = '/select-centro';
 
         req.session.user = {
@@ -154,7 +169,9 @@ router.post('/login', loginLimiter, async (req, res) => {
             selectedCentro,
             selectedPais,
             selectedCentroCodigo,
-            selectedModo
+            selectedModo,
+            selectedTipo,
+            soloTiendas
         };
 
         res.json({
@@ -219,13 +236,17 @@ router.post('/select-centro', async (req, res) => {
         // Modo por centro; fallback al modo histórico por país
         req.session.user.selectedModo = centro.Modo
             || (['SV', 'HN'].includes(centro.Pais) ? 'order' : 'product');
+        const tipo = (await tiposDeCentros(pool, [centro.ID_Centro]))[centro.ID_Centro] || 'CEDI';
+        req.session.user.selectedTipo = tipo;
 
         res.json({
             ok: true,
+            inicio: tipo === 'Tienda' ? '/rutas-locales' : '/dashboard',
             centro: {
                 id: centro.ID_Centro,
                 nombre: centro.Nombre,
-                pais: centro.Pais
+                pais: centro.Pais,
+                tipo
             }
         });
     } catch (err) {

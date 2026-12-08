@@ -443,10 +443,20 @@ router.get('/centros', async (req, res) => {
             centros.forEach((c, i) => request.input(`uc${i}`, sql.Int, c));
             where = ` WHERE ID_Centro IN (${params})`;
         }
-        const result = await request.query(`
-            SELECT ID_Centro, Nombre, Pais, Modo FROM CentroDistribucion${where} ORDER BY Pais, Nombre
-        `);
-        res.json(result.recordset);
+        // Las tiendas (Tipo 'Tienda', Rutas Locales) solo se listan si se piden: los
+        // selectores de los módulos de CEDI (Despacho, Picker) no las muestran.
+        const conTiendas = req.query.incluir === 'tiendas';
+        let filas;
+        try {
+            const r = await request.query(`
+                SELECT ID_Centro, Nombre, Pais, Modo, Codigo, ISNULL(Tipo, 'CEDI') AS Tipo FROM CentroDistribucion${where}
+                ORDER BY CASE WHEN Tipo = 'Tienda' THEN 1 ELSE 0 END, Pais, Nombre`);
+            filas = r.recordset.filter(c => conTiendas || c.Tipo !== 'Tienda');
+        } catch (e) {   // sin la columna Tipo (antes de sql/RutasLocales_01_Schema.sql)
+            const r = await request.query(`SELECT ID_Centro, Nombre, Pais, Modo, Codigo, 'CEDI' AS Tipo FROM CentroDistribucion${where} ORDER BY Pais, Nombre`);
+            filas = r.recordset;
+        }
+        res.json(filas);
     } catch (err) {
         console.error('GET /api/centros error:', err);
         res.status(500).json({ error: 'Error interno' });

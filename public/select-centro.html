@@ -68,6 +68,15 @@
 
         .user-info strong { color: var(--dark); }
 
+        .grupo-t { font-size:0.72rem; font-weight:800; text-transform:uppercase; letter-spacing:0.06em; color:#8a8f98; margin:0.4rem 0 0.5rem; display:flex; align-items:center; gap:0.5rem; }
+        .grupo-t .n { background:#eceef1; color:#555; border-radius:20px; padding:0.05rem 0.5rem; font-size:0.68rem; }
+        .tiendas-box { margin-top:1.1rem; border-top:1px solid #e5e7eb; padding-top:0.9rem; }
+        .tiendas-buscar { width:100%; border:1px solid #d6d9de; border-radius:9px; padding:0.6rem 0.8rem; font-size:0.9rem; margin-bottom:0.6rem; }
+        .tiendas-lista { max-height:230px; overflow:auto; display:flex; flex-direction:column; gap:0.35rem; }
+        .tienda-fila { display:flex; align-items:center; gap:0.6rem; padding:0.55rem 0.7rem; border:1px solid #e5e7eb; border-radius:9px; cursor:pointer; background:#fff; font-size:0.88rem; }
+        .tienda-fila:hover { border-color:#d4a826; background:#fffbf0; }
+        .tienda-fila .cod { font-weight:800; color:#8a8f98; font-size:0.75rem; min-width:2.2rem; }
+        .tienda-fila .mod { margin-left:auto; font-size:0.7rem; color:#8a8f98; }
         .centro-card {
             background: white;
             border: 2px solid #e8e8e8;
@@ -163,7 +172,7 @@
         <div class="brand-header">
             <div class="brand">FERCO CERAMICA</div>
             <h1><i class="bi bi-building"></i> Seleccionar Centro</h1>
-            <p>Elige el centro de distribucion con el que vas a trabajar</p>
+            <p>Elige donde vas a trabajar</p>
         </div>
 
         <div class="user-info" id="userInfo"></div>
@@ -189,12 +198,12 @@
                 // (skip redirect if ?change param is present)
                 const params = new URLSearchParams(window.location.search);
                 if (user.selectedCentro && !params.has('change')) {
-                    window.location.href = '/dashboard';
+                    window.location.href = user.selectedTipo === 'Tienda' ? '/rutas-locales' : '/dashboard';
                     return;
                 }
 
                 // Load centros
-                const centrosRes = await fetch('/api/centros');
+                const centrosRes = await fetch('/api/centros?incluir=tiendas');
                 const allCentros = await centrosRes.json();
 
                 // Filter to user's assigned centros
@@ -223,31 +232,27 @@
 
         function renderCentros(centros) {
             const container = document.getElementById('centrosList');
-
-            const paisFlags = { GT: 'gt', SV: 'sv', HN: 'hn' };
             const paisNames = { GT: 'Guatemala', SV: 'El Salvador', HN: 'Honduras' };
-            const paisIcons = { GT: 'bi-geo-alt-fill', SV: 'bi-geo-alt-fill', HN: 'bi-geo-alt-fill' };
-
-            container.innerHTML = centros.map(c => {
-                const pais = c.Pais || 'GT';
-                const iconClass = paisFlags[pais] || 'default';
-                const paisName = paisNames[pais] || pais;
-
-                return `
+            const cedis = centros.filter(c => c.Tipo !== 'Tienda'), tiendas = centros.filter(c => c.Tipo === 'Tienda');
+            container.innerHTML = (cedis.length ? `
+                <div class="grupo-t">Centros de distribución <span class="n">${cedis.length}</span></div>
+                ${cedis.map(c => `
                     <div class="centro-card" onclick="selectCentro(${c.ID_Centro})">
-                        <div class="centro-icon ${iconClass}">
-                            <i class="bi ${paisIcons[pais] || 'bi-building'}"></i>
-                        </div>
-                        <div class="centro-info">
-                            <div class="centro-name">${c.Nombre}</div>
-                            <div class="centro-meta">
-                                <span class="centro-pais">${paisName}</span>
-                            </div>
-                        </div>
+                        <div class="centro-icon ${({ GT: 'gt', SV: 'sv', HN: 'hn' })[c.Pais] || 'default'}"><i class="bi bi-geo-alt-fill"></i></div>
+                        <div class="centro-info"><div class="centro-name">${c.Nombre}</div><div class="centro-meta"><span class="centro-pais">${paisNames[c.Pais] || c.Pais}</span></div></div>
                         <div class="centro-arrow"><i class="bi bi-chevron-right"></i></div>
-                    </div>
-                `;
-            }).join('');
+                    </div>`).join('')}` : '') + `
+                ${tiendas.length ? `<div class="tiendas-box" ${cedis.length ? '' : 'style="border-top:none;margin-top:0;padding-top:0"'}>
+                    <div class="grupo-t">Tiendas · Rutas Locales <span class="n">${tiendas.length}</span></div>
+                    ${tiendas.length > 6 ? '<input class="tiendas-buscar" placeholder="Buscar tienda…" oninput="filtrarTiendas(this.value)">' : ''}
+                    <div class="tiendas-lista" id="tiendasLista">${tiendas.map(t => `
+                        <div class="tienda-fila" data-q="${(t.Codigo + ' ' + t.Nombre).toLowerCase()}" onclick="selectCentro(${t.ID_Centro})">
+                            <span class="cod">${t.Codigo}</span><span>${t.Nombre}</span><span class="mod">Rutas Locales <i class="bi bi-chevron-right"></i></span>
+                        </div>`).join('')}</div></div>` : ''}`;
+        }
+        function filtrarTiendas(q) {
+            q = q.trim().toLowerCase();
+            document.querySelectorAll('.tienda-fila').forEach(f => { f.style.display = !q || f.dataset.q.includes(q) ? '' : 'none'; });
         }
 
         async function selectCentro(idCentro) {
@@ -262,7 +267,8 @@
                     alert(d.error || 'Error');
                     return;
                 }
-                window.location.href = '/dashboard';
+                const d = await res.json().catch(() => ({}));
+                window.location.href = d.inicio || '/dashboard';
             } catch (err) {
                 alert('Error al seleccionar centro');
             }

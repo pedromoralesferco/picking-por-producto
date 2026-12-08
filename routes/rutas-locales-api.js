@@ -10,20 +10,17 @@
 // de traslado ligada a su anticipo (OWTQ.U_Anticipo → DPI1 → ORDR) con destino a
 // esta bodega, y la fecha en que llegó (transferencia OWTR basada en ella).
 //
-// Acceso por bodega: permiso 'rutas_locales' + filas en UsuarioBodega
-// ('*' = todas). Admin ve todas. Solo lectura de SAP; no escribe nada.
+// Acceso: las tiendas son centros de tipo 'Tienda' (CentroDistribucion.Tipo,
+// Codigo = OWHS.WhsCode). Cada usuario ve las tiendas que tiene en UsuarioCentro;
+// los Admin, todas. HUB, Zona 5, Toto y demás CEDI nunca aparecen aquí.
+// Solo lectura de SAP; no escribe nada.
 // ============================================================
 const express = require('express');
 const router = express.Router();
 const { getPool, sql } = require('../db');
 const { getSapDb } = require('../config/paises');
-const { BODEGAS_RUTAS_LOCALES } = require('../config/rutas-locales');
 
 const FORMAS = { 22: 'Ruta', 54: 'Flete local' };
-// Solo las bodegas aprobadas (config/rutas-locales.js), ni para Admin ni para quien
-// tenga "todas las bodegas". Fuera: HUB, Zona 5, Toto, Entrega Directa, exhibiciones…
-const APROBADAS = BODEGAS_RUTAS_LOCALES.filter(b => /^[A-Za-z0-9-]{1,8}$/.test(b));
-const sqlAprobadas = `(${APROBADAS.map(b => `'${b}'`).join(',')})`;
 const RX_BODEGA = /^[A-Za-z0-9-]{1,8}$/;
 const PAIS = 'GT';   // por ahora solo Guatemala (sboferco)
 
@@ -34,22 +31,26 @@ function requireRutasLocales(req, res, next) {
     return res.status(403).json({ error: 'Sin permiso para Rutas Locales' });
 }
 
-// Bodegas del usuario. Se leen de la base en cada consulta (no de la sesión) para
-// que un cambio del administrador aplique sin volver a iniciar sesión.
-// Devuelve null = todas (menos las excluidas).
-async function bodegasDe(pool, u) {
-    if (u.rol === 'Admin') return null;
-    const r = await pool.request().input('id', sql.Int, u.id)
-        .query(`SELECT WhsCode FROM dbo.UsuarioBodega WHERE ID_Usuario = @id`);
-    const codigos = r.recordset.map(x => String(x.WhsCode).trim());
-    return codigos.includes('*') ? null : codigos.filter(b => APROBADAS.includes(b));
+// Tiendas del usuario: [{ id, codigo, nombre }]. Se leen de la base en cada consulta (no
+// de la sesión) para que un cambio del administrador aplique sin volver a iniciar sesión.
+async function tiendasDe(pool, u) {
+    const r = u.rol === 'Admin'
+        ? await pool.request().query(`
+            SELECT ID_Centro, Codigo, Nombre FROM dbo.CentroDistribucion
+            WHERE Tipo = 'Tienda' AND Pais = '${PAIS}' AND Codigo IS NOT NULL`)
+        : await pool.request().input('id', sql.Int, u.id).query(`
+            SELECT c.ID_Centro, c.Codigo, c.Nombre FROM dbo.UsuarioCentro uc
+            JOIN dbo.CentroDistribucion c ON c.ID_Centro = uc.ID_Centro
+            WHERE uc.ID_Usuario = @id AND c.Tipo = 'Tienda' AND c.Pais = '${PAIS}' AND c.Codigo IS NOT NULL`);
+    return r.recordset
+        .map(x => ({ id: x.ID_Centro, codigo: String(x.Codigo).trim(), nombre: x.Nombre }))
+        .filter(t => RX_BODEGA.test(t.codigo));
 }
 async function validarBodega(pool, req) {
     const bodega = String(req.query.bodega || req.params.bodega || '').trim();
     if (!RX_BODEGA.test(bodega)) { const e = new Error('Bodega inválida'); e.status = 400; throw e; }
-    if (!APROBADAS.includes(bodega)) { const e = new Error('Esta bodega no se planifica en Rutas Locales'); e.status = 403; throw e; }
-    const permitidas = await bodegasDe(pool, req.session.user);
-    if (permitidas && !permitidas.includes(bodega)) { const e = new Error('No tienes acceso a esta bodega'); e.status = 403; throw e; }
+    const tiendas = await tiendasDe(pool, req.session.user);
+    if (!tiendas.some(t => t.codigo === bodega)) { const e = new Error('No tienes acceso a esta tienda'); e.status = 403; throw e; }
     return bodega;
 }
 function fallo(res, err, donde) {
@@ -66,33 +67,31 @@ async function openQuery(pool, inner) {
     return r.recordset;
 }
 
-// GET /api/rutas-locales/bodegas — bodegas que el usuario puede ver, con su backlog
+// GET /api/rutas-locales/bodegas — tiendas del usuario con su backlog. Cada usuario ve
+// todas sus tiendas asignadas, aunque estén en cero.
 router.get('/bodegas', requireRutasLocales, async (req, res) => {
     try {
         const pool = getPool();
-        const permitidas = await bodegasDe(pool, req.session.user);
-        if (permitidas && !permitidas.length) return res.json({ todas: false, bodegas: [] });
+        const tiendas = await tiendasDe(pool, req.session.user);
+        if (!tiendas.length) return res.json({ bodegas: [], seleccionada: null });
         const db = getSapDb(PAIS);
-        const filtro = permitidas ? `AND w.WhsCode IN (${permitidas.filter(b => RX_BODEGA.test(b)).map(b => `'${b}'`).join(',')})` : '';
         const filas = await openQuery(pool, `
-            SELECT w.WhsCode, w.WhsName, ISNULL(b.Pedidos, 0) AS Pedidos, ISNULL(b.Kg, 0) AS Kg, ISNULL(b.Vencidos, 0) AS Vencidos
-            FROM ${db}.dbo.OWHS w WITH (NOLOCK)
-            LEFT JOIN (
-                SELECT l.WhsCode, COUNT(DISTINCT r.DocEntry) AS Pedidos, SUM(l.OpenQty * ISNULL(i.SWeight1, 0)) AS Kg,
-                       COUNT(DISTINCT CASE WHEN r.DocDueDate < CAST(GETDATE() AS date) THEN r.DocEntry END) AS Vencidos
-                FROM ${db}.dbo.ORDR r WITH (NOLOCK)
-                JOIN ${db}.dbo.RDR1 l WITH (NOLOCK) ON l.DocEntry = r.DocEntry AND l.LineStatus = 'O'
-                JOIN ${db}.dbo.OITM i WITH (NOLOCK) ON i.ItemCode = l.ItemCode
-                WHERE r.U_Estado2 = '03' AND r.DocStatus = 'O' AND r.CANCELED = 'N' AND r.TrnspCode IN (22, 54)
-                GROUP BY l.WhsCode
-            ) b ON b.WhsCode = w.WhsCode
-            WHERE w.Inactive = 'N' AND w.WhsCode IN ${sqlAprobadas} ${filtro}`);
-        // Con acceso a todas: solo las bodegas que tienen algo por entregar (son decenas de almacenes).
-        const lista = filas
-            .filter(b => permitidas || b.Pedidos > 0)
-            .map(b => ({ codigo: String(b.WhsCode).trim(), nombre: b.WhsName, pedidos: b.Pedidos, kg: Math.round(Number(b.Kg) || 0), vencidos: b.Vencidos }))
-            .sort((a, b) => b.pedidos - a.pedidos || a.codigo.localeCompare(b.codigo));
-        res.json({ todas: !permitidas, bodegas: lista });
+            SELECT l.WhsCode, COUNT(DISTINCT r.DocEntry) AS Pedidos, SUM(l.OpenQty * ISNULL(i.SWeight1, 0)) AS Kg,
+                   COUNT(DISTINCT CASE WHEN r.DocDueDate < CAST(GETDATE() AS date) THEN r.DocEntry END) AS Vencidos
+            FROM ${db}.dbo.ORDR r WITH (NOLOCK)
+            JOIN ${db}.dbo.RDR1 l WITH (NOLOCK) ON l.DocEntry = r.DocEntry AND l.LineStatus = 'O'
+            JOIN ${db}.dbo.OITM i WITH (NOLOCK) ON i.ItemCode = l.ItemCode
+            WHERE r.U_Estado2 = '03' AND r.DocStatus = 'O' AND r.CANCELED = 'N' AND r.TrnspCode IN (22, 54)
+              AND l.WhsCode IN (${tiendas.map(t => `'${t.codigo}'`).join(',')})
+            GROUP BY l.WhsCode`);
+        const por = Object.fromEntries(filas.map(f => [String(f.WhsCode).trim(), f]));
+        const lista = tiendas.map(t => {
+            const f = por[t.codigo] || {};
+            return { codigo: t.codigo, nombre: t.nombre, pedidos: f.Pedidos || 0, kg: Math.round(Number(f.Kg) || 0), vencidos: f.Vencidos || 0 };
+        }).sort((a, b) => b.pedidos - a.pedidos || a.codigo.localeCompare(b.codigo, 'es', { numeric: true }));
+        // La tienda elegida en la selección de centro abre primero.
+        const sel = tiendas.find(t => t.id === req.session.user.selectedCentro);
+        res.json({ bodegas: lista, seleccionada: sel ? sel.codigo : null });
     } catch (err) { fallo(res, err, 'GET /bodegas'); }
 });
 
@@ -194,4 +193,4 @@ router.get('/pedido/:ov', requireRutasLocales, async (req, res) => {
 });
 
 module.exports = router;
-module.exports.bodegasDe = bodegasDe;
+module.exports.tiendasDe = tiendasDe;
