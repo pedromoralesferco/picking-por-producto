@@ -6,6 +6,9 @@
 // (RDR1.WhsCode). Una OV tiene todas sus líneas en una sola bodega (verificado en
 // SAP el 2026-12-08), así que cada OV pertenece a una bodega.
 //
+// Solo líneas entregables: se omiten los artículos no inventariables (OITM.InvntItem = 'N',
+// p. ej. FLETE o SERVICIOS ADMINISTRATIVOS). Una OV que solo tiene esas líneas no aparece.
+//
 // Si el OMS surtió la OV con un traslado desde otra bodega, se muestra la solicitud
 // de traslado ligada a su anticipo (OWTQ.U_Anticipo → DPI1 → ORDR) con destino a
 // esta bodega, y la fecha en que llegó (transferencia OWTR basada en ella).
@@ -46,17 +49,25 @@ async function tiendasDe(pool, u) {
         .map(x => ({ id: x.ID_Centro, codigo: String(x.Codigo).trim(), nombre: x.Nombre }))
         .filter(t => RX_BODEGA.test(t.codigo));
 }
-async function validarBodega(pool, req) {
-    const bodega = String(req.query.bodega || req.params.bodega || '').trim();
+async function tiendaValidada(pool, req, codigo) {
+    const bodega = String(codigo != null ? codigo : (req.query.bodega || req.params.bodega || '')).trim();
     if (!RX_BODEGA.test(bodega)) { const e = new Error('Bodega inválida'); e.status = 400; throw e; }
     const tiendas = await tiendasDe(pool, req.session.user);
-    if (!tiendas.some(t => t.codigo === bodega)) { const e = new Error('No tienes acceso a esta tienda'); e.status = 403; throw e; }
-    return bodega;
+    const t = tiendas.find(x => x.codigo === bodega);
+    if (!t) { const e = new Error('No tienes acceso a esta tienda'); e.status = 403; throw e; }
+    return t;
+}
+async function validarBodega(pool, req) { return (await tiendaValidada(pool, req)).codigo; }
+// Teléfono del cliente: el campo "Celular" de la OV (ORDR.U_Celular), igual que en el resto
+// del app (confirmación de entregas, notificaciones). Menos de 8 caracteres = basura.
+function telefonoOV(v) {
+    const t = String(v == null ? '' : v).trim();
+    return t.length >= 8 ? t.slice(0, 30) : null;
 }
 function fallo(res, err, donde) {
     if (err.status) return res.status(err.status).json({ error: err.message });
     console.error('rutas-locales:', donde, err);
-    return res.status(500).json({ error: 'Error al consultar SAP' });
+    return res.status(500).json({ error: 'Error al consultar los datos. Si sigue, revisa el registro del servidor.' });
 }
 // OPENQUERY: la consulta corre entera en SAP (usa sus índices). Los valores que se
 // insertan en el texto están validados arriba (bodega: alfanumérica; DocNum: entero).
@@ -80,7 +91,7 @@ router.get('/bodegas', requireRutasLocales, async (req, res) => {
                    COUNT(DISTINCT CASE WHEN r.DocDueDate < CAST(GETDATE() AS date) THEN r.DocEntry END) AS Vencidos
             FROM ${db}.dbo.ORDR r WITH (NOLOCK)
             JOIN ${db}.dbo.RDR1 l WITH (NOLOCK) ON l.DocEntry = r.DocEntry AND l.LineStatus = 'O'
-            JOIN ${db}.dbo.OITM i WITH (NOLOCK) ON i.ItemCode = l.ItemCode
+            JOIN ${db}.dbo.OITM i WITH (NOLOCK) ON i.ItemCode = l.ItemCode AND i.InvntItem = 'Y'
             WHERE r.U_Estado2 = '03' AND r.DocStatus = 'O' AND r.CANCELED = 'N' AND r.TrnspCode IN (22, 54)
               AND l.WhsCode IN (${tiendas.map(t => `'${t.codigo}'`).join(',')})
             GROUP BY l.WhsCode`);
@@ -96,21 +107,22 @@ router.get('/bodegas', requireRutasLocales, async (req, res) => {
 });
 
 // GET /api/rutas-locales/backlog?bodega=09 — pedidos por entregar, más antiguos primero
-router.get('/backlog', requireRutasLocales, async (req, res) => {
-    try {
-        const pool = getPool();
-        const bodega = await validarBodega(pool, req);
+// Backlog en vivo de una tienda (SAP). Lo usan la pantalla y las rutas (para validar y
+// guardar la foto de cada pedido al agregarlo).
+async function backlogDe(pool, bodega) {
         const db = getSapDb(PAIS);
         const filas = await openQuery(pool, `
             SELECT r.DocNum AS OV, r.DocEntry, r.DocDueDate AS FechaEntrega, r.DocDate AS FechaDoc, r.TrnspCode,
                    r.CardCode, r.CardName, r.U_SUCURSAL AS Sucursal, s.Name AS SucursalNombre, r.U_SF_MUNI AS Municipio,
-                   CAST(r.Address2 AS nvarchar(300)) AS Direccion,
+                   CAST(r.Address2 AS nvarchar(300)) AS Direccion, LEFT(CAST(r.Comments AS nvarchar(300)), 300) AS Comentarios,
+                   r.U_Celular AS Celular, p.SlpName AS Vendedor,
                    SUM(l.OpenQty * ISNULL(i.SWeight1, 0)) AS Kg, COUNT(*) AS Lineas,
                    tr.DocNum AS TR, tr.DocStatus AS TREstado, tr.Origen AS TROrigen, tr.Llego AS TRLlego
             FROM ${db}.dbo.ORDR r WITH (NOLOCK)
             JOIN ${db}.dbo.RDR1 l WITH (NOLOCK) ON l.DocEntry = r.DocEntry AND l.LineStatus = 'O' AND l.WhsCode = '${bodega}'
-            JOIN ${db}.dbo.OITM i WITH (NOLOCK) ON i.ItemCode = l.ItemCode
+            JOIN ${db}.dbo.OITM i WITH (NOLOCK) ON i.ItemCode = l.ItemCode AND i.InvntItem = 'Y'
             LEFT JOIN ${db}.dbo.[@SUCURSAL] s WITH (NOLOCK) ON s.Code = r.U_SUCURSAL
+            LEFT JOIN ${db}.dbo.OSLP p WITH (NOLOCK) ON p.SlpCode = r.SlpCode
             OUTER APPLY (SELECT TOP 1 t.DocNum, t.DocStatus, t.Filler AS Origen,
                            (SELECT MIN(w.DocDate) FROM ${db}.dbo.WTR1 w1 WITH (NOLOCK) JOIN ${db}.dbo.OWTR w WITH (NOLOCK) ON w.DocEntry = w1.DocEntry
                             WHERE w1.BaseType = 1250000001 AND w1.BaseEntry = t.DocEntry AND w.CANCELED = 'N') AS Llego
@@ -119,7 +131,8 @@ router.get('/backlog', requireRutasLocales, async (req, res) => {
                          ORDER BY t.DocEntry DESC) tr
             WHERE r.U_Estado2 = '03' AND r.DocStatus = 'O' AND r.CANCELED = 'N' AND r.TrnspCode IN (22, 54)
             GROUP BY r.DocNum, r.DocEntry, r.DocDueDate, r.DocDate, r.TrnspCode, r.CardCode, r.CardName, r.U_SUCURSAL, s.Name, r.U_SF_MUNI,
-                     CAST(r.Address2 AS nvarchar(300)), tr.DocNum, tr.DocStatus, tr.Origen, tr.Llego`);
+                     CAST(r.Address2 AS nvarchar(300)), LEFT(CAST(r.Comments AS nvarchar(300)), 300), r.U_Celular, p.SlpName,
+                     tr.DocNum, tr.DocStatus, tr.Origen, tr.Llego`);
         const pedidos = filas
             .map(f => ({
                 ov: f.OV, fechaEntrega: f.FechaEntrega, fechaDoc: f.FechaDoc,
@@ -127,11 +140,34 @@ router.get('/backlog', requireRutasLocales, async (req, res) => {
                 clienteCodigo: f.CardCode, cliente: f.CardName,
                 sucursal: f.Sucursal, sucursalNombre: f.SucursalNombre, municipio: f.Municipio,
                 direccion: f.Direccion ? String(f.Direccion).replace(/[\r\n]+/g, ' ').trim() : null,
+                comentarios: f.Comentarios ? String(f.Comentarios).replace(/[\r\n]+/g, ' ').trim() : null,
+                telefono: telefonoOV(f.Celular), vendedor: f.Vendedor || null,
                 kg: Math.round((Number(f.Kg) || 0) * 10) / 10, lineas: f.Lineas,
                 tr: f.TR ? { numero: f.TR, origen: f.TROrigen, abierto: f.TREstado === 'O', llego: f.TRLlego } : null
             }))
             .sort((a, b) => new Date(a.fechaEntrega) - new Date(b.fechaEntrega) || a.ov - b.ov);
-        res.json({ bodega, consultado: new Date(), pedidos });
+        return pedidos;
+}
+
+// OV que ya están en una ruta viva de la tienda: { ov: { id, nombre, estado } }
+async function enRutaDe(pool, idCentro) {
+    const r = await pool.request().input('c', sql.Int, idCentro).query(`
+        SELECT gp.OV, g.ID_Ruta, g.Codigo, g.Nombre, g.Estado
+        FROM dbo.RutaLocalPedido gp JOIN dbo.RutaLocal g ON g.ID_Ruta = gp.ID_Ruta
+        WHERE gp.ID_Centro = @c AND gp.FechaQuitado IS NULL AND g.Estado <> 'Anulada'`);
+    return Object.fromEntries(r.recordset.map(x => [x.OV, { id: x.ID_Ruta, codigo: x.Codigo, nombre: x.Nombre, estado: x.Estado }]));
+}
+
+router.get('/backlog', requireRutasLocales, async (req, res) => {
+    try {
+        const pool = getPool();
+        const tienda = await tiendaValidada(pool, req);
+        const pedidos = await backlogDe(pool, tienda.codigo);
+        // Cada pedido dice si ya está en una ruta (si la tabla aún no existe, ninguno lo está).
+        let enRuta = {};
+        try { enRuta = await enRutaDe(pool, tienda.id); } catch (e) { /* sin sql/RutasLocales_02_Rutas.sql */ }
+        pedidos.forEach(p => { p.ruta = enRuta[p.ov] || null; });
+        res.json({ bodega: tienda.codigo, consultado: new Date(), pedidos });
     } catch (err) { fallo(res, err, 'GET /backlog'); }
 });
 
@@ -145,7 +181,7 @@ router.get('/pedido/:ov', requireRutasLocales, async (req, res) => {
         const db = getSapDb(PAIS);
         const cab = await openQuery(pool, `
             SELECT TOP 1 r.DocNum, r.DocEntry, r.DocDate, r.DocDueDate, r.TrnspCode, h.TrnspName, r.CardCode, r.CardName,
-                   c.Phone1, c.Cellular, CAST(r.Address2 AS nvarchar(400)) AS Direccion, r.U_SF_MUNI AS Municipio,
+                   r.U_Celular AS Celular, CAST(r.Address2 AS nvarchar(400)) AS Direccion, r.U_SF_MUNI AS Municipio,
                    CAST(r.Comments AS nvarchar(500)) AS Comentarios, p.SlpName AS Asesor, r.U_SUCURSAL AS Sucursal, s.Name AS SucursalNombre,
                    r.U_Estado2, r.DocStatus
             FROM ${db}.dbo.ORDR r WITH (NOLOCK)
@@ -161,7 +197,7 @@ router.get('/pedido/:ov', requireRutasLocales, async (req, res) => {
             SELECT l.LineNum, l.ItemCode, l.Dscription, l.Quantity, l.OpenQty, l.unitMsr, l.LineStatus,
                    l.OpenQty * ISNULL(i.SWeight1, 0) AS Kg, ISNULL(w.OnHand, 0) AS Existencia
             FROM ${db}.dbo.RDR1 l WITH (NOLOCK)
-            JOIN ${db}.dbo.OITM i WITH (NOLOCK) ON i.ItemCode = l.ItemCode
+            JOIN ${db}.dbo.OITM i WITH (NOLOCK) ON i.ItemCode = l.ItemCode AND i.InvntItem = 'Y'
             LEFT JOIN ${db}.dbo.OITW w WITH (NOLOCK) ON w.ItemCode = l.ItemCode AND w.WhsCode = l.WhsCode
             WHERE l.DocEntry = ${parseInt(h.DocEntry)} AND l.WhsCode = '${bodega}'
             ORDER BY l.LineNum`);
@@ -178,7 +214,7 @@ router.get('/pedido/:ov', requireRutasLocales, async (req, res) => {
             bodega,
             pedido: {
                 ov: h.DocNum, fechaDoc: h.DocDate, fechaEntrega: h.DocDueDate, forma: FORMAS[h.TrnspCode] || h.TrnspName,
-                clienteCodigo: h.CardCode, cliente: h.CardName, telefono: [h.Phone1, h.Cellular].filter(Boolean).join(' / ') || null,
+                clienteCodigo: h.CardCode, cliente: h.CardName, telefono: telefonoOV(h.Celular),
                 direccion: h.Direccion, municipio: h.Municipio, comentarios: h.Comentarios, asesor: h.Asesor,
                 sucursal: h.Sucursal, sucursalNombre: h.SucursalNombre, enPreparacion: h.U_Estado2 === '03', abierta: h.DocStatus === 'O'
             },
@@ -190,6 +226,192 @@ router.get('/pedido/:ov', requireRutasLocales, async (req, res) => {
             traslados: tras.map(t => ({ numero: t.DocNum, fecha: t.DocDate, abierto: t.DocStatus === 'O', origen: t.Origen, origenNombre: t.OrigenNombre, destino: t.Destino, llego: t.Llego }))
         });
     } catch (err) { fallo(res, err, 'GET /pedido/:ov'); }
+});
+
+// ══════════════════════════════════════════
+// Planificación rápida: rutas de la tienda (futuros cuadros de ruta)
+// ══════════════════════════════════════════
+function usuarioDe(req) { const u = req.session.user; return String(u.nombre || u.nombreUsuario || 'Sistema').slice(0, 100); }
+function listaOV(v) {
+    const ovs = [...new Set((Array.isArray(v) ? v : []).map(n => parseInt(n)).filter(n => Number.isInteger(n) && n > 0))];
+    if (!ovs.length) { const e = new Error('Selecciona al menos un pedido'); e.status = 400; throw e; }
+    if (ovs.length > 300) { const e = new Error('Demasiados pedidos en una sola operación'); e.status = 400; throw e; }
+    return ovs;
+}
+// Fecha para una columna DATE. Un texto 'AAAA-MM-DD' se toma como fecha local: new Date('2026-12-11')
+// sería medianoche UTC y, con la hora de Guatemala, se guardaría como el día anterior.
+function fechaSQL(f) {
+    if (!f) return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(f));
+    const d = m ? new Date(+m[1], +m[2] - 1, +m[3]) : new Date(f);
+    return isNaN(d) ? null : d;
+}
+// Ruta de una tienda a la que el usuario tiene acceso, en Borrador (se puede editar).
+async function rutaEditable(pool, req) {
+    const id = parseInt(req.params.id);
+    if (!id) { const e = new Error('Ruta inválida'); e.status = 400; throw e; }
+    const r = await pool.request().input('id', sql.Int, id)
+        .query(`SELECT ID_Ruta, ID_Centro, WhsCode, Nombre, Estado FROM dbo.RutaLocal WHERE ID_Ruta = @id`);
+    const g = r.recordset[0];
+    if (!g) { const e = new Error('Ruta no encontrada'); e.status = 404; throw e; }
+    const tienda = await tiendaValidada(pool, req, g.WhsCode);
+    if (g.Estado !== 'Borrador') { const e = new Error('La ruta ya no se puede modificar (' + g.Estado + ')'); e.status = 409; throw e; }
+    return { ...g, tienda };
+}
+// Agrega OV del backlog vivo a una ruta, guardando su foto. Rechaza las que no están en el
+// backlog de la tienda o que ya están en otra ruta (el índice único lo garantiza).
+async function agregarARuta(pool, tx, ruta, ovs, req) {
+    const backlog = Object.fromEntries((await backlogDe(pool, ruta.WhsCode)).map(p => [p.ov, p]));
+    const fuera = ovs.filter(ov => !backlog[ov]);
+    if (fuera.length) { const e = new Error('Estos pedidos ya no están en el backlog de la tienda: ' + fuera.join(', ')); e.status = 409; throw e; }
+    const ord = await new sql.Request(tx).input('g', sql.Int, ruta.ID_Ruta)
+        .query(`SELECT ISNULL(MAX(Orden), 0) AS m FROM dbo.RutaLocalPedido WHERE ID_Ruta = @g AND FechaQuitado IS NULL`);
+    let orden = ord.recordset[0].m;
+    for (const ov of ovs) {
+        const p = backlog[ov];
+        try {
+            await new sql.Request(tx)
+                .input('g', sql.Int, ruta.ID_Ruta).input('c', sql.Int, ruta.ID_Centro).input('ov', sql.Int, ov).input('o', sql.Int, ++orden)
+                .input('cli', sql.NVarChar(150), String(p.cliente || '').slice(0, 150)).input('kg', sql.Decimal(18, 2), p.kg || 0)
+                .input('lin', sql.Int, p.lineas || 0).input('fe', sql.Date, fechaSQL(p.fechaEntrega)).input('u', sql.NVarChar(100), usuarioDe(req))
+                .query(`INSERT INTO dbo.RutaLocalPedido (ID_Ruta, ID_Centro, OV, Orden, Cliente, Kg, Lineas, FechaEntrega, AgregadoPor)
+                        VALUES (@g, @c, @ov, @o, @cli, @kg, @lin, @fe, @u)`);
+        } catch (e) {
+            if (e.number === 2601 || e.number === 2627) { const x = new Error(`La OV ${ov} ya está en otra ruta. Actualiza la pantalla.`); x.status = 409; throw x; }
+            throw e;
+        }
+    }
+}
+// Prefijo de la tienda para el código de sus rutas (CentroDistribucion.Prefijo). Sin prefijo
+// cargado, 'T' + almacén (T09) para no bloquear la operación.
+async function prefijoDe(pool, tienda) {
+    const r = await pool.request().input('c', sql.Int, tienda.id).query(`SELECT Prefijo FROM dbo.CentroDistribucion WHERE ID_Centro = @c`);
+    const p = String((r.recordset[0] && r.recordset[0].Prefijo) || '').trim().toUpperCase();
+    return /^[A-Z0-9]{1,5}$/.test(p) ? p : ('T' + tienda.codigo).slice(0, 5);
+}
+async function enTransaccion(pool, fn) {
+    const tx = new sql.Transaction(pool);
+    await tx.begin();
+    try { const r = await fn(tx); await tx.commit(); return r; }
+    catch (e) { try { await tx.rollback(); } catch (e2) { /* ya revertida */ } throw e; }
+}
+
+// GET /api/rutas-locales/rutas?bodega=09 — rutas en armado de la tienda, con sus pedidos
+router.get('/rutas', requireRutasLocales, async (req, res) => {
+    try {
+        const pool = getPool();
+        const tienda = await tiendaValidada(pool, req);
+        const r = await pool.request().input('c', sql.Int, tienda.id).query(`
+            SELECT g.ID_Ruta, g.Codigo, g.Numero, g.Nombre, g.Estado, g.FechaPlan, g.CreadoPor, g.FechaCreacion,
+                   gp.OV, gp.Orden, gp.Cliente, gp.Kg, gp.Lineas, gp.FechaEntrega
+            FROM dbo.RutaLocal g
+            LEFT JOIN dbo.RutaLocalPedido gp ON gp.ID_Ruta = g.ID_Ruta AND gp.FechaQuitado IS NULL
+            WHERE g.ID_Centro = @c AND g.Estado = 'Borrador'
+            ORDER BY g.Numero, gp.Orden`);
+        const rutas = [];
+        for (const f of r.recordset) {
+            let g = rutas.find(x => x.id === f.ID_Ruta);
+            if (!g) { g = { id: f.ID_Ruta, codigo: f.Codigo, numero: f.Numero, nombre: f.Nombre, estado: f.Estado, fechaPlan: f.FechaPlan, creadoPor: f.CreadoPor, creado: f.FechaCreacion, pedidos: [] }; rutas.push(g); }
+            if (f.OV) g.pedidos.push({ ov: f.OV, orden: f.Orden, cliente: f.Cliente, kg: Number(f.Kg) || 0, lineas: f.Lineas, fechaEntrega: f.FechaEntrega });
+        }
+        res.json({ bodega: tienda.codigo, rutas });
+    } catch (err) { fallo(res, err, 'GET /rutas'); }
+});
+
+// POST /api/rutas-locales/rutas — { bodega, ovs:[...], nombre? } crea una ruta con esos pedidos
+router.post('/rutas', requireRutasLocales, async (req, res) => {
+    try {
+        const pool = getPool();
+        const tienda = await tiendaValidada(pool, req, req.body && req.body.bodega);
+        const ovs = listaOV(req.body && req.body.ovs);
+        const nombre = String((req.body && req.body.nombre) || '').trim().slice(0, 100);
+        const prefijo = await prefijoDe(pool, tienda);
+        let codigo = null;
+        const id = await enTransaccion(pool, async (tx) => {
+            // Código de seguimiento: prefijo de la tienda + su consecutivo (CHI-001). El nombre es
+            // opcional. UPDLOCK/HOLDLOCK: dos rutas creadas a la vez en la misma tienda no toman
+            // el mismo consecutivo (y el índice único lo respalda).
+            const ins = await new sql.Request(tx)
+                .input('c', sql.Int, tienda.id).input('w', sql.NVarChar(10), tienda.codigo).input('pref', sql.NVarChar(5), prefijo)
+                .input('n', sql.NVarChar(100), nombre || null).input('u', sql.NVarChar(100), usuarioDe(req))
+                .query(`DECLARE @num INT = (SELECT ISNULL(MAX(Numero), 0) + 1 FROM dbo.RutaLocal WITH (UPDLOCK, HOLDLOCK) WHERE ID_Centro = @c);
+                        INSERT INTO dbo.RutaLocal (ID_Centro, Numero, Codigo, WhsCode, Nombre, CreadoPor)
+                        OUTPUT INSERTED.ID_Ruta, INSERTED.Codigo
+                        VALUES (@c, @num, @pref + '-' + CASE WHEN @num < 1000 THEN RIGHT('00' + CAST(@num AS varchar(10)), 3) ELSE CAST(@num AS varchar(10)) END,
+                                @w, @n, @u)`);
+            const idRuta = ins.recordset[0].ID_Ruta;
+            codigo = ins.recordset[0].Codigo;
+            await agregarARuta(pool, tx, { ID_Ruta: idRuta, ID_Centro: tienda.id, WhsCode: tienda.codigo }, ovs, req);
+            return idRuta;
+        });
+        res.json({ ok: true, id, codigo });
+    } catch (err) { fallo(res, err, 'POST /rutas'); }
+});
+
+// POST /api/rutas-locales/rutas/:id/pedidos — { ovs:[...] } agrega pedidos (p. ej. arrastrados)
+router.post('/rutas/:id/pedidos', requireRutasLocales, async (req, res) => {
+    try {
+        const pool = getPool();
+        const g = await rutaEditable(pool, req);
+        const ovs = listaOV(req.body && req.body.ovs);
+        await enTransaccion(pool, async (tx) => {
+            await agregarARuta(pool, tx, g, ovs, req);
+            await new sql.Request(tx).input('id', sql.Int, g.ID_Ruta).input('u', sql.NVarChar(100), usuarioDe(req))
+                .query(`UPDATE dbo.RutaLocal SET ModificadoPor = @u, FechaModificacion = GETDATE() WHERE ID_Ruta = @id`);
+        });
+        res.json({ ok: true });
+    } catch (err) { fallo(res, err, 'POST /rutas/:id/pedidos'); }
+});
+
+// DELETE /api/rutas-locales/rutas/:id/pedidos/:ov — saca un pedido de la ruta (vuelve al backlog)
+router.delete('/rutas/:id/pedidos/:ov', requireRutasLocales, async (req, res) => {
+    try {
+        const pool = getPool();
+        const g = await rutaEditable(pool, req);
+        const ov = parseInt(req.params.ov);
+        const r = await pool.request().input('id', sql.Int, g.ID_Ruta).input('ov', sql.Int, ov).input('u', sql.NVarChar(100), usuarioDe(req))
+            .query(`UPDATE dbo.RutaLocalPedido SET FechaQuitado = GETDATE(), QuitadoPor = @u
+                    OUTPUT INSERTED.ID
+                    WHERE ID_Ruta = @id AND OV = @ov AND FechaQuitado IS NULL;
+                    UPDATE dbo.RutaLocal SET ModificadoPor = @u, FechaModificacion = GETDATE() WHERE ID_Ruta = @id;`);
+        if (!r.recordset.length) return res.status(404).json({ error: 'Ese pedido no está en la ruta' });
+        res.json({ ok: true });
+    } catch (err) { fallo(res, err, 'DELETE /rutas/:id/pedidos/:ov'); }
+});
+
+// PATCH /api/rutas-locales/rutas/:id — { nombre?, fechaPlan? }
+router.patch('/rutas/:id', requireRutasLocales, async (req, res) => {
+    try {
+        const pool = getPool();
+        const g = await rutaEditable(pool, req);
+        const b = req.body || {};
+        const cambiaNombre = b.nombre !== undefined;
+        const nombre = cambiaNombre ? (String(b.nombre || '').trim().slice(0, 100) || null) : null;   // vacío = sin nombre
+        const cambiaFecha = b.fechaPlan !== undefined;
+        await pool.request().input('id', sql.Int, g.ID_Ruta).input('n', sql.NVarChar(100), nombre)
+            .input('fp', sql.Date, cambiaFecha && b.fechaPlan ? fechaSQL(b.fechaPlan) : null).input('cfp', sql.Bit, cambiaFecha ? 1 : 0)
+            .input('u', sql.NVarChar(100), usuarioDe(req))
+            .input('cn', sql.Bit, cambiaNombre ? 1 : 0)
+            .query(`UPDATE dbo.RutaLocal
+                    SET Nombre = CASE WHEN @cn = 1 THEN @n ELSE Nombre END, FechaPlan = CASE WHEN @cfp = 1 THEN @fp ELSE FechaPlan END,
+                        ModificadoPor = @u, FechaModificacion = GETDATE()
+                    WHERE ID_Ruta = @id`);
+        res.json({ ok: true });
+    } catch (err) { fallo(res, err, 'PATCH /rutas/:id'); }
+});
+
+// DELETE /api/rutas-locales/rutas/:id — deshace la ruta; sus pedidos vuelven al backlog
+router.delete('/rutas/:id', requireRutasLocales, async (req, res) => {
+    try {
+        const pool = getPool();
+        const g = await rutaEditable(pool, req);
+        await enTransaccion(pool, async (tx) => {
+            await new sql.Request(tx).input('id', sql.Int, g.ID_Ruta).input('u', sql.NVarChar(100), usuarioDe(req))
+                .query(`UPDATE dbo.RutaLocalPedido SET FechaQuitado = GETDATE(), QuitadoPor = @u WHERE ID_Ruta = @id AND FechaQuitado IS NULL;
+                        UPDATE dbo.RutaLocal SET Estado = 'Anulada', ModificadoPor = @u, FechaModificacion = GETDATE() WHERE ID_Ruta = @id;`);
+        });
+        res.json({ ok: true });
+    } catch (err) { fallo(res, err, 'DELETE /rutas/:id'); }
 });
 
 module.exports = router;
