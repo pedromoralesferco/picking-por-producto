@@ -13,6 +13,8 @@
 --
 -- Estado de la ruta:
 --   'Borrador'  se está armando (se agregan / sacan pedidos)
+--   'Finalizada' la tienda la dio por terminada: sale del tablero, ya no se edita y sus
+--               pedidos no vuelven al backlog. Es la señal para integrarla a SAP (fase siguiente).
 --   'Cuadro'    ya se generó su cuadro de ruta (CuadroDocNum) — para la fase siguiente
 --   'Anulada'   se deshizo; sus pedidos vuelven al backlog
 --
@@ -56,7 +58,9 @@ IF OBJECT_ID('dbo.RutaLocal') IS NULL
         FechaCreacion     DATETIME       NOT NULL CONSTRAINT DF_RutaLocal_Fecha DEFAULT (GETDATE()),
         ModificadoPor     NVARCHAR(100)  NULL,
         FechaModificacion DATETIME       NULL,
-        CONSTRAINT CK_RutaLocal_Estado CHECK (Estado IN ('Borrador', 'Cuadro', 'Anulada'))
+        FinalizadoPor     NVARCHAR(100)  NULL,
+        FechaFinalizacion DATETIME       NULL,             -- cuándo se finalizó (lo que tomará la integración a SAP)
+        CONSTRAINT CK_RutaLocal_Estado CHECK (Estado IN ('Borrador', 'Finalizada', 'Cuadro', 'Anulada'))
     );
 GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_RutaLocal_Centro' AND object_id = OBJECT_ID('dbo.RutaLocal'))

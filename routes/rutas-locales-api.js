@@ -379,6 +379,55 @@ router.delete('/rutas/:id/pedidos/:ov', requireRutasLocales, async (req, res) =>
     } catch (err) { fallo(res, err, 'DELETE /rutas/:id/pedidos/:ov'); }
 });
 
+// POST /api/rutas-locales/rutas/:id/finalizar — la tienda da la ruta por terminada: sale del
+// tablero, ya no se edita y sus pedidos siguen fuera del backlog. Es la señal para la futura
+// integración a SAP (Estado = 'Finalizada', FechaFinalizacion).
+router.post('/rutas/:id/finalizar', requireRutasLocales, async (req, res) => {
+    try {
+        const pool = getPool();
+        const g = await rutaEditable(pool, req);
+        const r = await pool.request().input('id', sql.Int, g.ID_Ruta).input('u', sql.NVarChar(100), usuarioDe(req))
+            .query(`UPDATE dbo.RutaLocal
+                    SET Estado = 'Finalizada', FinalizadoPor = @u, FechaFinalizacion = GETDATE(), ModificadoPor = @u, FechaModificacion = GETDATE()
+                    OUTPUT INSERTED.Codigo
+                    WHERE ID_Ruta = @id AND Estado = 'Borrador'
+                      AND EXISTS (SELECT 1 FROM dbo.RutaLocalPedido WHERE ID_Ruta = @id AND FechaQuitado IS NULL)`);
+        if (!r.recordset.length) return res.status(409).json({ error: 'La ruta no tiene pedidos o ya no está en armado' });
+        res.json({ ok: true, codigo: r.recordset[0].Codigo });
+    } catch (err) { fallo(res, err, 'POST /rutas/:id/finalizar'); }
+});
+
+// GET /api/rutas-locales/rutas-finalizadas?bodega=09&q=CHI-01 — rutas ya finalizadas de la tienda
+// (las 30 más recientes, o las que coinciden con código, nombre u OV), con sus pedidos.
+router.get('/rutas-finalizadas', requireRutasLocales, async (req, res) => {
+    try {
+        const pool = getPool();
+        const tienda = await tiendaValidada(pool, req);
+        const q = String(req.query.q || '').trim().slice(0, 60);
+        const ov = /^\d{1,10}$/.test(q) ? parseInt(q) : null;
+        const r = await pool.request().input('c', sql.Int, tienda.id).input('q', sql.NVarChar(62), q ? '%' + q.replace(/[%_[]/g, '[$&]') + '%' : null).input('ov', sql.Int, ov)
+            .query(`
+            WITH sel AS (
+                SELECT TOP 30 g.ID_Ruta FROM dbo.RutaLocal g
+                WHERE g.ID_Centro = @c AND g.Estado IN ('Finalizada', 'Cuadro')
+                  AND (@q IS NULL OR g.Codigo LIKE @q OR g.Nombre LIKE @q
+                       OR (@ov IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.RutaLocalPedido x WHERE x.ID_Ruta = g.ID_Ruta AND x.FechaQuitado IS NULL AND x.OV = @ov)))
+                ORDER BY g.FechaFinalizacion DESC, g.ID_Ruta DESC)
+            SELECT g.ID_Ruta, g.Codigo, g.Nombre, g.Estado, g.FechaPlan, g.FinalizadoPor, g.FechaFinalizacion,
+                   gp.OV, gp.Orden, gp.Cliente, gp.Kg, gp.Lineas
+            FROM sel JOIN dbo.RutaLocal g ON g.ID_Ruta = sel.ID_Ruta
+            LEFT JOIN dbo.RutaLocalPedido gp ON gp.ID_Ruta = g.ID_Ruta AND gp.FechaQuitado IS NULL
+            ORDER BY g.FechaFinalizacion DESC, g.ID_Ruta DESC, gp.Orden`);
+        const rutas = [];
+        for (const f of r.recordset) {
+            let g = rutas.find(x => x.id === f.ID_Ruta);
+            if (!g) { g = { id: f.ID_Ruta, codigo: f.Codigo, nombre: f.Nombre, estado: f.Estado, fechaPlan: f.FechaPlan, finalizadoPor: f.FinalizadoPor, finalizada: f.FechaFinalizacion, pedidos: [] }; rutas.push(g); }
+            if (f.OV) g.pedidos.push({ ov: f.OV, cliente: f.Cliente, kg: Number(f.Kg) || 0, lineas: f.Lineas });
+        }
+        res.json({ bodega: tienda.codigo, rutas });
+    } catch (err) { fallo(res, err, 'GET /rutas-finalizadas'); }
+});
+
 // PATCH /api/rutas-locales/rutas/:id — { nombre?, fechaPlan? }
 router.patch('/rutas/:id', requireRutasLocales, async (req, res) => {
     try {

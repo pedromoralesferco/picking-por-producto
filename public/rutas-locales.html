@@ -98,6 +98,27 @@
   .grupo li.fuera .c { color:var(--bad); }
   .grupo-pie { padding:0.4rem 0.75rem 0.55rem; display:flex; justify-content:space-between; align-items:center; font-size:0.72rem; color:#9aa0a8; }
   .grupo-pie button { border:none; background:none; color:#9aa0a8; cursor:pointer; font-size:0.74rem; } .grupo-pie button:hover { color:var(--bad); }
+  .grupo-pie .acc { display:flex; align-items:center; gap:0.6rem; }
+  .grupo-pie button.fin { background:#1f8a4c; color:#fff; border-radius:7px; padding:0.3rem 0.65rem; font-weight:700; }
+  .grupo-pie button.fin:hover { background:#17703d; color:#fff; } .grupo-pie button.fin:disabled { background:#c9cdd2; cursor:not-allowed; }
+  /* Rutas finalizadas: desplegable con buscador */
+  .anteriores { background:#fff; border-radius:11px; box-shadow:0 1px 3px rgba(0,0,0,0.08); margin-top:0.2rem; }
+  .anteriores summary { cursor:pointer; padding:0.6rem 0.75rem; font-size:0.82rem; font-weight:800; color:#444; list-style:none; display:flex; align-items:center; gap:0.45rem; }
+  .anteriores summary::-webkit-details-marker { display:none; }
+  .anteriores summary::after { content:'\F282'; font-family:'bootstrap-icons'; margin-left:auto; font-size:0.75rem; transition:transform .15s; }
+  .anteriores[open] summary::after { transform:rotate(180deg); }
+  .anteriores .q { margin:0 0.75rem 0.5rem; width:calc(100% - 1.5rem); border:1px solid #e3e5e8; border-radius:7px; padding:0.4rem 0.55rem; font-family:inherit; font-size:0.8rem; }
+  .anteriores .lista { max-height:340px; overflow:auto; border-top:1px solid #f0f1f3; }
+  .anteriores .ant { border-bottom:1px solid #f5f6f7; }
+  .anteriores .ant > button { width:100%; text-align:left; border:none; background:none; cursor:pointer; padding:0.5rem 0.75rem; font-family:inherit; display:block; }
+  .anteriores .ant > button:hover { background:#fafbfc; }
+  .anteriores .ant .t { font-size:0.8rem; font-weight:800; } .anteriores .ant .t span { font-weight:600; color:#555; }
+  .anteriores .ant .m { font-size:0.7rem; color:var(--mut); margin-top:0.1rem; }
+  .anteriores .ant ul { list-style:none; background:#fafbfc; padding:0.2rem 0 0.4rem; }
+  .anteriores .ant li { display:flex; gap:0.5rem; padding:0.2rem 0.75rem 0.2rem 1.2rem; font-size:0.75rem; }
+  .anteriores .ant li .o { font-weight:700; min-width:5.4rem; } .anteriores .ant li .c { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#555; }
+  .anteriores .ant li .k { color:var(--mut); white-space:nowrap; }
+  .anteriores .nada { padding:0.7rem 0.75rem; font-size:0.78rem; color:var(--mut); }
   .grupo-nuevo { border:2px dashed #cfd3d8; border-radius:11px; padding:0.9rem; text-align:center; color:#8a8f98; font-size:0.8rem; }
   th.chk, td.chk { width:34px; text-align:center; padding-left:0.6rem; padding-right:0.2rem; }
   td.chk input, th.chk input { width:16px; height:16px; cursor:pointer; accent-color:#1f1f1f; }
@@ -158,7 +179,14 @@
       <tbody id="filas"><tr><td colspan="10" class="vacio">Cargando…</td></tr></tbody>
     </table>
   </div>
-  <aside class="grupos" id="grupos" aria-label="Rutas"></aside>
+  <aside class="grupos" aria-label="Rutas">
+    <div id="grupos"></div>
+    <details class="anteriores" id="antDet" ontoggle="if(this.open)buscarAnteriores()">
+      <summary><i class="bi bi-clock-history"></i> Rutas finalizadas</summary>
+      <input class="q" id="antQ" placeholder="Buscar por código, nombre u OV" aria-label="Buscar rutas finalizadas" oninput="clearTimeout(antT); antT = setTimeout(buscarAnteriores, 300)">
+      <div class="lista" id="antLista"></div>
+    </details>
+  </aside>
   </div>
   <div class="barra-sel" id="barraSel">
     <span class="t" id="selTxt"></span>
@@ -224,7 +252,7 @@
     if (bodegas.length === 1) { $('bodegaSel').innerHTML = `<span class="bodega-fija">${esc(bodegas[0].codigo)} · ${esc(bodegas[0].nombre)}</span>`; return; }
     $('bodegaSel').innerHTML = `<select id="selBodega" aria-label="Tienda">${bodegas.map(b =>
       `<option value="${esc(b.codigo)}" ${b.codigo === bodega ? 'selected' : ''}>${esc(b.codigo)} · ${esc(b.nombre)} (${b.pedidos})</option>`).join('')}</select>`;
-    $('selBodega').addEventListener('change', e => { bodega = e.target.value; guardarBodega(bodega); cargar(); });
+    $('selBodega').addEventListener('change', e => { bodega = e.target.value; guardarBodega(bodega); cargar(); if ($('antDet').open) buscarAnteriores(); });
   }
   async function cargar(silencioso) {
     if (!silencioso) $('filas').innerHTML = '<tr><td colspan="10" class="vacio">Cargando…</td></tr>';
@@ -347,6 +375,32 @@
     catch (e) { toast(e.message, true); }
     cargar(true);
   }
+  async function finalizarRuta(idGrupo) {
+    const g = grupos.find(x => x.id === idGrupo);
+    const sinFecha = g && !g.fechaPlan ? '\n\nNo tiene día de salida.' : '';
+    if (!confirm(`¿Finalizar la ruta ${g ? nombreRuta(g) : ''}?\n\nSale del tablero y ya no se podrá editar. La encuentras en "Rutas finalizadas".${sinFecha}`)) return;
+    try { const r = await enviar(`/api/rutas-locales/rutas/${idGrupo}/finalizar`, 'POST'); toast(`Ruta ${r.codigo} finalizada`); }
+    catch (e) { toast(e.message, true); }
+    cargar(true);
+    if ($('antDet').open) buscarAnteriores();
+  }
+  // Rutas finalizadas (desplegable con buscador)
+  let antT = null;
+  async function buscarAnteriores() {
+    const q = $('antQ').value.trim();
+    $('antLista').innerHTML = '<div class="nada">Buscando…</div>';
+    try {
+      const d = await api(`/api/rutas-locales/rutas-finalizadas?bodega=${encodeURIComponent(bodega)}&q=${encodeURIComponent(q)}`);
+      if (q !== $('antQ').value.trim()) return;   // llegó una búsqueda más nueva
+      $('antLista').innerHTML = d.rutas.length ? d.rutas.map(g => {
+        const kg = g.pedidos.reduce((s, x) => s + x.kg, 0);
+        return `<div class="ant"><button onclick="const u=this.nextElementSibling; u.hidden=!u.hidden" aria-label="Ver pedidos de la ruta ${esc(g.codigo)}">
+            <div class="t">${esc(g.codigo)}${g.nombre ? ' <span>· ' + esc(g.nombre) + '</span>' : ''}</div>
+            <div class="m">${g.pedidos.length} pedidos · ${num(kg)} kg${g.fechaPlan ? ' · sale ' + fecha(g.fechaPlan, true) : ''} · finalizada ${fecha(g.finalizada, true)} por ${esc(g.finalizadoPor || '')}</div></button>
+          <ul hidden>${g.pedidos.map(x => `<li><span class="o">${esc(x.ov)}</span><span class="c">${esc(x.cliente || '')}</span><span class="k">${num(x.kg)} kg</span></li>`).join('')}</ul></div>`;
+      }).join('') : `<div class="nada">${q ? 'Ninguna ruta finalizada coincide.' : 'Aún no hay rutas finalizadas.'}</div>`;
+    } catch (e) { $('antLista').innerHTML = `<div class="nada">${esc(e.message)}</div>`; }
+  }
   async function editarGrupo(idGrupo, campo, valor) {
     try { await enviar(`/api/rutas-locales/rutas/${idGrupo}`, 'PATCH', { [campo]: valor }); const g = grupos.find(x => x.id === idGrupo); if (g) g[campo] = valor; pintarSel(); }
     catch (e) { toast(e.message, true); cargar(true); }
@@ -371,7 +425,9 @@
               <span class="o">${esc(x.ov)}</span><span class="c">${esc(x.vivo ? x.vivo.cliente : (x.cliente || ''))}${x.vivo ? '' : ' · ya no está en el backlog'}</span>
               <span class="k">${num(x.vivo ? x.vivo.kg : x.kg)} kg</span>
               <button onclick="quitarDeGrupo(${g.id}, ${x.ov})" title="Sacar de la ruta" aria-label="Sacar OV ${x.ov} de la ruta"><i class="bi bi-x-lg"></i></button></li>`).join('')}</ul>
-          <div class="grupo-pie"><span>${esc(g.creadoPor || '')}</span><button onclick="deshacerGrupo(${g.id})">Deshacer ruta</button></div>
+          <div class="grupo-pie"><span>${esc(g.creadoPor || '')}</span>
+            <span class="acc"><button onclick="deshacerGrupo(${g.id})">Deshacer</button>
+              <button class="fin" onclick="finalizarRuta(${g.id})" ${filas.length ? '' : 'disabled'} title="Da la ruta por terminada: sale del tablero y ya no se edita"><i class="bi bi-check2-circle"></i> Finalizar</button></span></div>
         </div>`;
       }).join('')}
       <div class="grupo-nuevo" data-grupo="nuevo"><i class="bi bi-plus-circle"></i> ${grupos.length ? 'Arrastra pedidos aquí para crear otra ruta' : 'Selecciona pedidos y presiona <b>Crear ruta</b>, o arrástralos aquí'}</div>`;
