@@ -9,6 +9,20 @@ router.use(requireAdmin);
 
 // ── Usuarios CRUD ──
 
+// Correo de Microsoft del usuario (lo usa el conector de Planificación para
+// reconocerlo). Vacío → NULL; único entre usuarios.
+function normalizarEmail(email) {
+    const e = (email == null ? '' : String(email)).trim().toLowerCase();
+    return e ? e.slice(0, 200) : null;
+}
+async function emailEnUso(pool, email, idActual) {
+    const r = await pool.request()
+        .input('email', sql.NVarChar(200), email)
+        .input('id', sql.Int, idActual || 0)
+        .query(`SELECT COUNT(*) AS c FROM Usuario WHERE LOWER(Email) = @email AND ID_Usuario <> @id`);
+    return r.recordset[0].c > 0;
+}
+
 // GET /api/admin/usuarios - List all users with permisos
 router.get('/usuarios', async (req, res) => {
     try {
