@@ -309,6 +309,7 @@
             <option value="GT">Guatemala</option>
             <option value="SV">El Salvador</option>
             <option value="HN">Honduras</option>
+            <option value="MX">México</option>
         </select>
         <input type="text" id="inputDocNum" placeholder="No. documento (OV o Solicitud de Traslado)..."
                onkeydown="if(event.key==='Enter') buscar()">
@@ -387,12 +388,16 @@
                     userAlmacenCode = currentUser.selectedCentroCodigo;
                 }
 
-                // Set pais selector
-                document.getElementById('selectPais').value = userPais;
-                // Admin can change pais, supervisors locked to their centro
-                if (currentUser.rol !== 'Admin') {
-                    document.getElementById('selectPais').disabled = true;
-                }
+                // Países que el usuario puede elegir (SuperAdmin: todos; Admin: los suyos; los
+                // demás: los países de sus centros). Con uno solo, el selector queda fijo.
+                const sel = document.getElementById('selectPais');
+                try {
+                    const rp = await fetch('/api/pase-salida/paises');
+                    const paises = rp.ok ? await rp.json() : [];
+                    if (paises.length) sel.innerHTML = paises.map(p => `<option value="${p.codigo}">${p.nombre}</option>`).join('');
+                } catch (e) { /* se queda la lista fija */ }
+                sel.value = [...sel.options].some(o => o.value === userPais) ? userPais : (sel.options[0] ? sel.options[0].value : 'GT');
+                sel.disabled = sel.options.length <= 1;
             } catch (e) {
                 window.location.href = '/login';
                 return;

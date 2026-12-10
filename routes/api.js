@@ -1,6 +1,7 @@
 const express = require('express');
 const { getPool, sql } = require('../db');
 const { getSapDb, getLisaDb, esOrderMode } = require('../config/paises');
+const { TODOS_LOS_PAISES, limpiarPaises, adminVePais } = require('../config/roles');
 const router = express.Router();
 
 /*
@@ -1210,29 +1211,59 @@ function requireSesionPase(req, res, next) {
     if (!req.session || !req.session.user) return res.status(401).json({ error: 'No autenticado' });
     next();
 }
-// null = todos los almacenes; si no, la lista de códigos de almacén permitidos.
-async function almacenesPase(pool, u) {
-    if (!u || u.rol === 'Admin') return null;
+// Almacenes del país `pais` que el usuario puede ver: null = todos; [] = ninguno; si no, la
+// lista de códigos permitidos. Por país, porque los códigos se repiten entre países (39 es
+// Nebaj en Guatemala y Cancún en México).
+//  SuperAdmin: todos. Admin: todos los de sus países, ninguno de los demás.
+//  Supervisor/Tienda: con un CEDI de ese país, todos; con solo tiendas de ese país, esas.
+async function almacenesPase(pool, u, pais) {
+    if (!u) return [];
+    if (u.rol === 'Admin') return adminVePais(u, pais) ? null : [];
     let filas;
     try {
         filas = (await pool.request().input('id', sql.Int, u.id).query(`
-            SELECT c.Codigo, ISNULL(c.Tipo, 'CEDI') AS Tipo FROM UsuarioCentro uc
+            SELECT c.Codigo, c.Pais, ISNULL(c.Tipo, 'CEDI') AS Tipo FROM UsuarioCentro uc
             JOIN CentroDistribucion c ON c.ID_Centro = uc.ID_Centro WHERE uc.ID_Usuario = @id`)).recordset;
     } catch (e) { return null; }   // sin la columna Tipo: comportamiento de siempre
-    if (!filas.length || filas.some(f => f.Tipo !== 'Tienda')) return null;
-    return filas.map(f => String(f.Codigo || '').trim()).filter(Boolean);
+    if (!filas.length) return null;   // usuario sin centros: como siempre
+    const delPais = filas.filter(f => (f.Pais || 'GT') === pais);
+    if (delPais.some(f => f.Tipo !== 'Tienda')) return null;
+    return delPais.map(f => String(f.Codigo || '').trim()).filter(Boolean);
 }
+// Países que el usuario puede elegir en Pases de Salida.
+async function paisesPase(pool, u) {
+    if (u.rol === 'Admin') return u.superAdmin || !u.paises ? TODOS_LOS_PAISES.slice() : u.paises.slice();
+    const r = await pool.request().input('id', sql.Int, u.id).query(`
+        SELECT DISTINCT ISNULL(c.Pais, 'GT') AS Pais FROM UsuarioCentro uc
+        JOIN CentroDistribucion c ON c.ID_Centro = uc.ID_Centro WHERE uc.ID_Usuario = @id`);
+    const l = limpiarPaises(r.recordset.map(x => x.Pais));
+    return l.length ? l : [u.selectedPais || 'GT'];
+}
+const NOMBRE_PAIS = { GT: 'Guatemala', SV: 'El Salvador', HN: 'Honduras', MX: 'México' };
+
+// GET /api/pase-salida/paises — países que el usuario puede elegir
+router.get('/pase-salida/paises', requireSesionPase, async (req, res) => {
+    try {
+        const l = await paisesPase(getPool(), req.session.user);
+        res.json(l.map(p => ({ codigo: p, nombre: NOMBRE_PAIS[p] || p })));
+    } catch (err) {
+        console.error('GET /api/pase-salida/paises error:', err);
+        res.status(500).json({ error: 'Error al obtener países' });
+    }
+});
 
 router.get('/pase-salida/buscar/:docNum', requireSesionPase, async (req, res) => {
     try {
         const pool = getPool();
-        const permitidos = await almacenesPase(pool, req.session.user);
-        // Una tienda solo ve pases que salieron de sus almacenes.
-        const fueraDeTienda = (cod) => permitidos && !permitidos.includes(String(cod || '').trim());
         const docNum = parseInt(req.params.docNum);
         if (isNaN(docNum)) return res.status(400).json({ error: 'Número de documento inválido' });
 
         const pais = req.query.pais || 'GT';
+        if (!TODOS_LOS_PAISES.includes(pais)) return res.status(400).json({ error: 'País inválido' });
+        const permitidos = await almacenesPase(pool, req.session.user, pais);
+        if (permitidos && !permitidos.length) return res.status(403).json({ error: 'No tienes acceso a los pases de ese país' });
+        // Una tienda solo ve pases que salieron de sus almacenes.
+        const fueraDeTienda = (cod) => permitidos && !permitidos.includes(String(cod || '').trim());
         const lisaDb = getLisaDb(pais);
         const sapDb  = getSapDb(pais);
 
@@ -1425,7 +1456,8 @@ router.get('/pase-salida/recientes', requireSesionPase, async (req, res) => {
     try {
         const pool = getPool();
         const pais = req.query.pais || 'GT';
-        const permitidos = await almacenesPase(pool, req.session.user);
+        if (!TODOS_LOS_PAISES.includes(pais)) return res.status(400).json({ error: 'País inválido' });
+        const permitidos = await almacenesPase(pool, req.session.user, pais);
         let codAlmacen = req.query.almacen || '';
         if (permitidos) {
             if (!permitidos.length) return res.json([]);
@@ -1476,13 +1508,15 @@ router.get('/pase-salida/almacenes', requireSesionPase, async (req, res) => {
     try {
         const pool = getPool();
         const pais = req.query.pais || 'GT';
+        if (!TODOS_LOS_PAISES.includes(pais)) return res.status(400).json({ error: 'País inválido' });
         const sapDb = getSapDb(pais);
-        const permitidos = await almacenesPase(pool, req.session.user);
+        const permitidos = await almacenesPase(pool, req.session.user, pais);
         if (permitidos) {
-            const r = await pool.request().input('id', sql.Int, req.session.user.id).query(`
+            if (!permitidos.length) return res.json([]);
+            const r = await pool.request().input('id', sql.Int, req.session.user.id).input('pais', sql.NVarChar(20), pais).query(`
                 SELECT c.Codigo AS Code, c.Nombre AS Name FROM UsuarioCentro uc
                 JOIN CentroDistribucion c ON c.ID_Centro = uc.ID_Centro
-                WHERE uc.ID_Usuario = @id AND c.Tipo = 'Tienda' ORDER BY c.Codigo`);
+                WHERE uc.ID_Usuario = @id AND c.Tipo = 'Tienda' AND ISNULL(c.Pais, 'GT') = @pais ORDER BY c.Codigo`);
             return res.json(r.recordset);
         }
 

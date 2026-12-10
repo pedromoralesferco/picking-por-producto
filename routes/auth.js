@@ -3,6 +3,8 @@ const bcrypt = require('bcryptjs');
 const rateLimit = require('express-rate-limit');
 const { ipKeyGenerator } = rateLimit;
 const { getPool, sql } = require('../db');
+const { esRolAdmin, paisesDeRol, sqlPaises } = require('../config/roles');
+const { esOrderMode } = require('../config/paises');
 const router = express.Router();
 
 // Tipo de cada centro ('CEDI' | 'Tienda'). Si la columna aún no existe (código desplegado
@@ -104,9 +106,14 @@ router.post('/login', loginLimiter, async (req, res) => {
         // Login exitoso: limpiar intentos fallidos
         clearFails(usuarioNorm);
 
+        // SuperAdmin y Admin: todos los módulos. El Admin, solo en sus países (UsuarioPais).
+        const esAdmin = esRolAdmin(user.Rol);
+        const superAdmin = user.Rol === 'SuperAdmin';
+        const paises = await paisesDeRol(pool, user.ID_Usuario, user.Rol);   // null = Supervisor/Tienda
+
         // Get permisos
         let permisos = [];
-        if (user.Rol === 'Admin') {
+        if (esAdmin) {
             permisos = ['priorizacion', 'gestion', 'despacho', 'pase-salida',
                         'reportes', 'reportes_operativo', 'rutas_locales',
                         'wms_picking', 'wms_ingreso', 'wms_traslados', 'wms_config'];
@@ -119,8 +126,10 @@ router.post('/login', loginLimiter, async (req, res) => {
 
         // Get centros del usuario (solo los activos: CentroDistribucion.Activo = 1).
         // Sin la columna Activo (antes de sql/Centros_02_Activo.sql), todos como antes.
-        const leerCentros = (soloActivos) => user.Rol === 'Admin'
-            ? pool.request().query(`SELECT ID_Centro FROM CentroDistribucion ${soloActivos ? 'WHERE Activo = 1' : ''}`)
+        // Admin: los centros de sus países; SuperAdmin: todos.
+        const leerCentros = (soloActivos) => esAdmin
+            ? pool.request().query(`SELECT ID_Centro FROM CentroDistribucion WHERE ${soloActivos ? 'Activo = 1' : '1 = 1'}
+                                    ${superAdmin ? '' : 'AND Pais IN ' + sqlPaises(paises)}`)
             : pool.request().input('userId', sql.Int, user.ID_Usuario).query(`
                 SELECT uc.ID_Centro FROM UsuarioCentro uc
                 ${soloActivos ? 'JOIN CentroDistribucion c ON c.ID_Centro = uc.ID_Centro AND c.Activo = 1' : ''}
@@ -146,7 +155,7 @@ router.post('/login', loginLimiter, async (req, res) => {
                 selectedCentroCodigo = centroInfo.recordset[0].Codigo || null;
                 // Modo por centro; fallback al modo histórico por país
                 selectedModo = centroInfo.recordset[0].Modo
-                    || (['SV', 'HN'].includes(selectedPais) ? 'order' : 'product');
+                    || (esOrderMode(selectedPais) ? 'order' : 'product');
             }
         }
 
@@ -161,7 +170,10 @@ router.post('/login', loginLimiter, async (req, res) => {
             id: user.ID_Usuario,
             nombreUsuario: user.NombreUsuario,
             nombre: user.Nombre,
-            rol: user.Rol,
+            rol: esAdmin ? 'Admin' : user.Rol,   // SuperAdmin también es 'Admin' para los módulos
+            rolUsuario: user.Rol,                // el de la base: SuperAdmin | Admin | Supervisor | Tienda
+            superAdmin,
+            paises,
             permisos,
             centros,
             selectedCentro,
@@ -177,7 +189,7 @@ router.post('/login', loginLimiter, async (req, res) => {
             inicio,
             user: {
                 nombre: user.Nombre,
-                rol: user.Rol,
+                rol: esAdmin ? 'Admin' : user.Rol,
                 permisos,
                 centros,
                 selectedCentro,
@@ -212,7 +224,8 @@ router.post('/select-centro', async (req, res) => {
     const user = req.session.user;
 
     // Validate user has access to this centro
-    if (user.rol !== 'Admin' && user.centros && !user.centros.includes(idCentro)) {
+    // Solo el SuperAdmin elige cualquier centro; el Admin, los de sus países (su lista de centros).
+    if (!user.superAdmin && user.centros && !user.centros.includes(idCentro)) {
         return res.status(403).json({ error: 'No tienes acceso a este centro' });
     }
 
@@ -233,7 +246,7 @@ router.post('/select-centro', async (req, res) => {
         req.session.user.selectedCentroCodigo = centro.Codigo || null;
         // Modo por centro; fallback al modo histórico por país
         req.session.user.selectedModo = centro.Modo
-            || (['SV', 'HN'].includes(centro.Pais) ? 'order' : 'product');
+            || (esOrderMode(centro.Pais) ? 'order' : 'product');
         const tipo = (await tiposDeCentros(pool, [centro.ID_Centro]))[centro.ID_Centro] || 'CEDI';
         req.session.user.selectedTipo = tipo;
 

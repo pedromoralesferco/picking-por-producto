@@ -26,6 +26,7 @@ const { getSapDb } = require('../config/paises');
 const FORMAS = { 22: 'Ruta', 54: 'Flete local' };
 const RX_BODEGA = /^[A-Za-z0-9-]{1,8}$/;
 const PAIS = 'GT';   // por ahora solo Guatemala (sboferco)
+const { adminVePais } = require('../config/roles');
 
 function requireRutasLocales(req, res, next) {
     const u = req.session && req.session.user;
@@ -37,6 +38,8 @@ function requireRutasLocales(req, res, next) {
 // Tiendas del usuario: [{ id, codigo, nombre }]. Se leen de la base en cada consulta (no
 // de la sesión) para que un cambio del administrador aplique sin volver a iniciar sesión.
 async function tiendasDe(pool, u) {
+    // Admin: todas las tiendas de Guatemala solo si Guatemala es uno de sus países.
+    if (u.rol === 'Admin' && !adminVePais(u, PAIS)) return [];
     const r = u.rol === 'Admin'
         ? await pool.request().query(`
             SELECT ID_Centro, Codigo, Nombre FROM dbo.CentroDistribucion

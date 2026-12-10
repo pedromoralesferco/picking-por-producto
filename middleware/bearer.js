@@ -5,6 +5,7 @@
 // el acceso es el módulo 'planificacion' de UsuarioPermiso (o rol Admin).
 const { createRemoteJWKSet, createLocalJWKSet, jwtVerify } = require('jose');
 const { getPool, sql } = require('../db');
+const { esRolAdmin, paisesDeRol, sqlPaises } = require('../config/roles');
 
 const MODULO = 'planificacion';
 const SUPABASE_URL = (process.env.PLAN_SUPABASE_URL || '').replace(/\/$/, '');
@@ -58,13 +59,16 @@ async function cargarUsuario(email) {
         FROM Usuario WHERE Activo = 1 AND LOWER(Email) = LOWER(@email)`);
     if (!u.recordset.length) return null;
     const user = u.recordset[0];
-    const esAdmin = user.Rol === 'Admin';
+    // SuperAdmin: todos los centros; Admin: los de sus países (UsuarioPais).
+    const esAdmin = esRolAdmin(user.Rol);
+    const filtroPais = esAdmin && user.Rol !== 'SuperAdmin'
+        ? 'AND c.Pais IN ' + sqlPaises(await paisesDeRol(pool, user.ID_Usuario, user.Rol)) : '';
     const perm = await pool.request().input('id', sql.Int, user.ID_Usuario)
         .query(`SELECT Modulo FROM UsuarioPermiso WHERE ID_Usuario = @id`);
     // Solo centros de distribución: las tiendas (Tipo 'Tienda') son de Rutas Locales, no del
     // conector. Si la columna Tipo aún no existe, se leen todos como antes.
     const leerCentros = (filtroTipo) => esAdmin
-        ? pool.request().query(`SELECT c.ID_Centro, c.Nombre, c.Pais, c.Codigo, ${ALCANCE_SQL} AS Alcance FROM CentroDistribucion c WHERE 1 = 1 ${filtroTipo}`)
+        ? pool.request().query(`SELECT c.ID_Centro, c.Nombre, c.Pais, c.Codigo, ${ALCANCE_SQL} AS Alcance FROM CentroDistribucion c WHERE 1 = 1 ${filtroPais} ${filtroTipo}`)
         : pool.request().input('id', sql.Int, user.ID_Usuario).query(`
             SELECT c.ID_Centro, c.Nombre, c.Pais, c.Codigo, ${ALCANCE_SQL} AS Alcance
             FROM UsuarioCentro uc JOIN CentroDistribucion c ON c.ID_Centro = uc.ID_Centro
@@ -80,7 +84,8 @@ async function cargarUsuario(email) {
         usuario: user.NombreUsuario,
         nombre: user.Nombre,
         email: user.Email,
-        rol: user.Rol,
+        rol: esAdmin ? 'Admin' : user.Rol,   // SuperAdmin también es 'Admin' para los permisos
+        superAdmin: user.Rol === 'SuperAdmin',
         permisos: perm.recordset.map(r => r.Modulo),
         centros: cen.recordset.map(r => ({ id: r.ID_Centro, nombre: r.Nombre, pais: r.Pais || 'GT', codigo: r.Codigo, alcance: r.Alcance }))
     };

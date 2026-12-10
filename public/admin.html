@@ -168,6 +168,8 @@
         }
 
         .badge-admin { background: #fef2f2; color: var(--danger); }
+        .badge-super { background: #1f1f1f; color: #d4af37; }
+        .badge-pais { background: #eef4ff; color: #1d4ed8; }
         .badge-supervisor { background: #e8f5e9; color: var(--success); }
         .badge-active { background: #e8f5e9; color: var(--success); }
         .badge-inactive { background: #f5f5f5; color: #999; }
@@ -551,8 +553,14 @@
                     <select id="userRol" onchange="togglePermisos()">
                         <option value="Supervisor">Supervisor</option>
                         <option value="Tienda">Tienda (Rutas Locales y Pase de Salida)</option>
-                        <option value="Admin">Admin</option>
+                        <option value="Admin">Admin (solo los paises que marques)</option>
+                        <option value="SuperAdmin" id="optSuperAdmin">SuperAdmin (todos los paises)</option>
                     </select>
+                </div>
+                <div class="form-group" id="paisesGroup" style="display:none">
+                    <label>Paises que administra</label>
+                    <div class="checkbox-group" id="paisesCheckboxes"></div>
+                    <p class="hint">El Admin ve todos los modulos, pero solo los centros, tiendas y pases de estos paises</p>
                 </div>
                 <div class="form-group" id="permisosGroup">
                     <label>Permisos (modulos)</label>
@@ -568,18 +576,18 @@
                         <label><input type="checkbox" id="permRutasLocales" value="rutas_locales"> Rutas Locales (entregas por bodega)</label>
                         <label><input type="checkbox" id="permCargarRutas" value="planificador"> Cargar Rutas (subir plantilla al staging y correr el robot)</label>
                     </div>
-                    <p class="hint">Los Admin tienen acceso a todo automaticamente</p>
+                    <p class="hint">Admin y SuperAdmin tienen todos los modulos automaticamente</p>
                 </div>
                 <div class="form-group" id="centrosGroup">
                     <label>Centros de Distribucion</label>
                     <div class="checkbox-group" id="centrosCheckboxes" style="flex-wrap:wrap"></div>
-                    <p class="hint">Los Admin ven todos los centros automaticamente</p>
+                    <p class="hint">El Admin ve los centros de sus paises; el SuperAdmin, todos</p>
                 </div>
                 <div class="form-group" id="tiendasGroup">
-                    <label style="display:flex;align-items:center;gap:0.6rem">Tiendas (Rutas Locales)
+                    <label style="display:flex;align-items:center;gap:0.6rem">Tiendas (Rutas Locales y Pase de Salida)
                         <a href="#" onclick="marcarTiendas(true); return false" style="margin-left:auto;font-size:0.72rem;text-transform:none;letter-spacing:0;color:#b8941f">Marcar todas</a>
                         <a href="#" onclick="marcarTiendas(false); return false" style="font-size:0.72rem;text-transform:none;letter-spacing:0;color:#888">Quitar todas</a></label>
-                    <input type="text" id="tiendaBuscar" placeholder="Buscar tienda por codigo o nombre..." oninput="pintarTiendas()" style="margin-bottom:0.4rem">
+                    <input type="text" id="tiendaBuscar" placeholder="Buscar tienda por codigo, nombre o pais (GT, MX)..." oninput="pintarTiendas()" style="margin-bottom:0.4rem">
                     <div class="checkbox-group vertical" id="tiendasCheckboxes" style="max-height:180px;overflow:auto;border:1px solid #e3e5e8;border-radius:6px;padding:0.4rem 0.6rem"></div>
                     <p class="hint" id="tiendasHint">Con una sola tienda, el usuario entra directo a su Rutas Locales</p>
                 </div>
@@ -691,7 +699,13 @@
             if (!res.ok) { window.location.href = '/login'; return; }
             const user = await res.json();
             if (user.rol !== 'Admin') { window.location.href = '/dashboard'; return; }
+            yo = user;
+            // Solo un SuperAdmin asigna el rol SuperAdmin; un Admin, solo sus paises.
+            if (!yo.superAdmin) document.getElementById('optSuperAdmin').remove();
         }
+        let yo = null;
+        const NOMBRE_PAIS = { GT: 'Guatemala', SV: 'El Salvador', HN: 'Honduras', MX: 'Mexico' };
+        const misPaises = () => (yo && !yo.superAdmin && yo.paises) ? yo.paises : Object.keys(NOMBRE_PAIS);
 
         // ── Load data ──
         async function loadUsers() {
@@ -726,11 +740,13 @@
                 <tr>
                     <td><strong>${esc(u.NombreUsuario)}</strong></td>
                     <td>${esc(u.Nombre)}</td>
-                    <td><span class="badge ${u.Rol === 'Admin' ? 'badge-admin' : 'badge-supervisor'}">${u.Rol}</span></td>
-                    <td>${u.Rol === 'Admin' ? '<span style="color:#999;font-size:0.78rem">Todos</span>' :
+                    <td><span class="badge ${u.Rol === 'SuperAdmin' ? 'badge-super' : u.Rol === 'Admin' ? 'badge-admin' : 'badge-supervisor'}">${u.Rol}</span>
+                        ${u.Rol === 'Admin' ? (u.paises || []).map(p => `<span class="badge badge-pais">${p}</span>`).join(' ') : ''}</td>
+                    <td>${['Admin', 'SuperAdmin'].includes(u.Rol) ? '<span style="color:#999;font-size:0.78rem">Todos</span>' :
                         (u.permisos.length ? u.permisos.map(p => `<span class="badge badge-permiso">${p}</span>`).join(' ') :
                         '<span style="color:#999;font-size:0.78rem">Ninguno</span>')}</td>
-                    <td>${u.Rol === 'Admin' ? '<span style="color:#999;font-size:0.78rem">Todos</span>' :
+                    <td>${u.Rol === 'SuperAdmin' ? '<span style="color:#999;font-size:0.78rem">Todos</span>' :
+                        u.Rol === 'Admin' ? `<span style="color:#999;font-size:0.78rem">Todos los de ${(u.paises || []).join(', ') || 'ningun pais'}</span>` :
                         (((u.centros || []).filter(id => !esTienda(id)).map(id => `<span class="badge badge-permiso">${esc(centroNames[id] || id)}</span>`).join(' ') +
                           (() => { const t = (u.centros || []).filter(esTienda);
                                    return !t.length ? '' : ' ' + (t.length > 3 ? `<span class="badge badge-permiso">${t.length} tiendas</span>`
@@ -738,11 +754,12 @@
                         '<span style="color:#999;font-size:0.78rem">Ninguno</span>')}</td>
                     <td><span class="badge ${u.Activo ? 'badge-active' : 'badge-inactive'}">${u.Activo ? 'Activo' : 'Inactivo'}</span></td>
                     <td class="actions">
+                        ${u.editable === false ? '<span style="color:#aaa;font-size:0.75rem" title="Es SuperAdmin o tiene acceso a paises que tu no administras">Solo lectura</span>' : `
                         <button class="btn-sm btn-edit" onclick="editUser(${u.ID_Usuario})"><i class="bi bi-pencil"></i></button>
                         ${u.Activo ?
                             `<button class="btn-sm btn-delete" onclick="deactivateUser(${u.ID_Usuario})"><i class="bi bi-x-circle"></i></button>` :
                             `<button class="btn-sm btn-activate" onclick="activateUser(${u.ID_Usuario})"><i class="bi bi-check-circle"></i></button>`
-                        }
+                        }`}
                     </td>
                 </tr>
             `).join('');
@@ -829,6 +846,9 @@
             document.getElementById('userPassword').value = '';
             document.getElementById('passwordHint').style.display = user ? 'block' : 'none';
             document.getElementById('userRol').value = user ? user.Rol : 'Supervisor';
+            const paisesUser = user ? (user.paises || []) : [];
+            document.getElementById('paisesCheckboxes').innerHTML = misPaises().map(p =>
+                `<label><input type="checkbox" class="paisCb" value="${p}" ${paisesUser.includes(p) ? 'checked' : ''}> ${NOMBRE_PAIS[p] || p}</label>`).join('');
             document.getElementById('permGestion').checked = user ? user.permisos.includes('gestion') : false;
             document.getElementById('permPriorizacion').checked = user ? user.permisos.includes('priorizacion') : false;
             document.getElementById('permDespacho').checked = user ? user.permisos.includes('despacho') : false;
@@ -848,7 +868,7 @@
             const userCentros = user ? (user.centros || []) : [];
             const container = document.getElementById('centrosCheckboxes');
             container.innerHTML = centros.map(c =>
-                `<label><input type="checkbox" class="centroCb" value="${c.ID_Centro}" ${userCentros.includes(c.ID_Centro) ? 'checked' : ''}> ${esc(c.Nombre)}</label>`
+                `<label><input type="checkbox" class="centroCb" value="${c.ID_Centro}" ${userCentros.includes(c.ID_Centro) ? 'checked' : ''}> ${esc(c.Nombre)} <span style="color:#999;font-size:0.72rem">${esc(c.Pais)}</span></label>`
             ).join('');
 
             togglePermisos();
@@ -861,12 +881,14 @@
 
         function togglePermisos() {
             const rol = document.getElementById('userRol').value;
-            const isAdmin = rol === 'Admin';
+            const isAdmin = rol === 'Admin' || rol === 'SuperAdmin';
+            document.getElementById('paisesGroup').style.display = rol === 'Admin' ? '' : 'none';
             document.getElementById('permisosGroup').style.opacity = isAdmin ? '0.5' : '1';
             document.getElementById('centrosGroup').style.opacity = (isAdmin || rol === 'Tienda') ? '0.5' : '1';
             document.getElementById('tiendasGroup').style.opacity = isAdmin ? '0.5' : '1';
-            // Rol Tienda: Rutas Locales y Pase de Salida de sus tiendas
-            if (rol === 'Tienda') { document.getElementById('permRutasLocales').checked = true; document.getElementById('permPaseSalida').checked = true; }
+            // Rol Tienda: Pase de Salida de sus tiendas (Rutas Locales se agrega al guardar si
+            // tiene alguna tienda de Guatemala).
+            if (rol === 'Tienda') document.getElementById('permPaseSalida').checked = true;
         }
 
         // ── Tiendas de Rutas Locales (centros de tipo Tienda) ──
@@ -876,10 +898,12 @@
             if (!tiendas.length) { cont.innerHTML = '<span style="color:#999;font-size:0.8rem">Aun no hay tiendas dadas de alta (sql/RutasLocales_01_Schema.sql).</span>'; return; }
             const q = document.getElementById('tiendaBuscar').value.trim().toLowerCase();
             cont.innerHTML = tiendas
-                .filter(t => !q || String(t.Codigo || '').toLowerCase().includes(q) || String(t.Nombre || '').toLowerCase().includes(q))
-                .sort((a, b) => (tiendasSel.has(b.ID_Centro) - tiendasSel.has(a.ID_Centro)))   // las asignadas primero
+                .filter(t => !q || String(t.Codigo || '').toLowerCase().includes(q) || String(t.Nombre || '').toLowerCase().includes(q) || String(t.Pais || '').toLowerCase() === q)
+                // las asignadas primero; luego por país (Guatemala primero) y código
+                .sort((a, b) => (tiendasSel.has(b.ID_Centro) - tiendasSel.has(a.ID_Centro))
+                    || ((a.Pais === 'GT' ? '' : a.Pais) || '').localeCompare((b.Pais === 'GT' ? '' : b.Pais) || ''))
                 .map(t => `<label><input type="checkbox" class="tiendaCb" value="${t.ID_Centro}" ${tiendasSel.has(t.ID_Centro) ? 'checked' : ''}
-                    onchange="this.checked ? tiendasSel.add(${t.ID_Centro}) : tiendasSel.delete(${t.ID_Centro}); hintTiendas()"> ${esc(t.Nombre)}</label>`).join('')
+                    onchange="this.checked ? tiendasSel.add(${t.ID_Centro}) : tiendasSel.delete(${t.ID_Centro}); hintTiendas()"> ${esc(t.Nombre)} <span style="color:#999;font-size:0.72rem">${esc(t.Pais || 'GT')}</span></label>`).join('')
                 || '<span style="color:#999;font-size:0.8rem">Ninguna tienda coincide.</span>';
             hintTiendas();
         }
@@ -911,8 +935,12 @@
             if (document.getElementById('permRutasLocales').checked) data.permisos.push('rutas_locales');
             if (document.getElementById('permCargarRutas').checked) data.permisos.push('planificador');
             data.email = document.getElementById('userEmail').value.trim();
-            // Con tiendas asignadas, el permiso de Rutas Locales va incluido.
-            if (tiendasSel.size && !data.permisos.includes('rutas_locales')) data.permisos.push('rutas_locales');
+            data.paises = data.rol === 'Admin' ? [...document.querySelectorAll('.paisCb:checked')].map(cb => cb.value) : [];
+            if (data.rol === 'Admin' && !data.paises.length) { alert('Marca al menos un pais para el Admin'); return; }
+            // Con tiendas de Guatemala asignadas, el permiso de Rutas Locales va incluido (Rutas
+            // Locales es solo de Guatemala; las tiendas de otros países solo usan Pase de Salida).
+            const conTiendaGT = [...tiendasSel].some(id => (tiendas.find(t => t.ID_Centro === id) || {}).Pais === 'GT');
+            if (conTiendaGT && !data.permisos.includes('rutas_locales')) data.permisos.push('rutas_locales');
 
             data.centros = [];
             document.querySelectorAll('.centroCb:checked').forEach(cb => {
@@ -959,7 +987,10 @@
             await fetch(`/api/admin/usuarios/${id}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ nombre: user.Nombre, rol: user.Rol, permisos: user.permisos, centros: user.centros || [], activo: true })
+                // Solo los centros que este administrador ve (los demás se conservan en el servidor) y
+                // el correo, para no borrarlo al reactivar.
+                body: JSON.stringify({ nombre: user.Nombre, rol: user.Rol, permisos: user.permisos, email: user.Email || '',
+                    centros: (user.centros || []).filter(id => todosCentros.some(c => c.ID_Centro === id)), activo: true })
             });
             loadUsers();
         }

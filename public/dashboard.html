@@ -212,7 +212,7 @@
                 currentUser = await res.json();
 
                 document.getElementById('userBadge').innerHTML =
-                    `<i class="bi bi-person-circle"></i> ${currentUser.nombre} <span style="opacity:0.6;font-size:0.7rem">(${currentUser.rol})</span>`;
+                    `<i class="bi bi-person-circle"></i> ${currentUser.nombre} <span style="opacity:0.6;font-size:0.7rem">(${currentUser.rolUsuario || currentUser.rol})</span>`;
 
                 document.getElementById('welcome').querySelector('h2').textContent =
                     `Bienvenido, ${currentUser.nombre}`;

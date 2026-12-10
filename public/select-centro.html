@@ -192,7 +192,7 @@
                 const user = await res.json();
 
                 document.getElementById('userInfo').innerHTML =
-                    `Bienvenido, <strong>${user.nombre}</strong> <span style="opacity:0.6">(${user.rol})</span>`;
+                    `Bienvenido, <strong>${user.nombre}</strong> <span style="opacity:0.6">(${user.rolUsuario || user.rol})</span>`;
 
                 // If user already has a selected centro and didn't come to change it, redirect
                 // (skip redirect if ?change param is present)

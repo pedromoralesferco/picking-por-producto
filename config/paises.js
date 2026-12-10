@@ -10,6 +10,7 @@ const PAISES = {
     GT: { sap: 'sboferco',     lisa: 'lisa_sboferco',     modo: 'product' }, // Guatemala
     SV: { sap: 'sbointergres', lisa: 'lisa_sbointergres', modo: 'order'   }, // El Salvador
     HN: { sap: 'sbopym',       lisa: 'lisa_sbopym',       modo: 'order'   }, // Honduras
+    MX: { sap: 'sbomcp',       lisa: 'lisa_sbomcp',       modo: 'order'   }, // México (Mayoreo Cerámico de la Península) — por ahora solo pases de salida
 };
 
 const DEFAULT_PAIS = 'GT';
