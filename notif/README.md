@@ -24,6 +24,7 @@ SAP + Picking_Management ──(sync_notif.ps1 cada 10 min)──► Supabase no
 | `sql/Notif_03_Condiciones_Detalle.sql` | SSMS, `Picking_Management` | Condiciones de entrega + detalle del pedido (reemplaza `SP_NotifDetectarSAP` con `CREATE OR ALTER`) |
 | `sql/Notif_04_Sucursal.sql` | SSMS, `Picking_Management` | Columnas de sucursal, tipo de sucursal y centro de costo |
 | `sql/Notif_05_Sucursal_UDF.sql` | SSMS, `Picking_Management` | La sucursal sale de `ORDR.U_SUCURSAL` → `@SUCURSAL_CCOSTO.Name` (reemplaza el SP de Notif_04) + backfill |
+| `sql/Notif_06_Peso.sql` | SSMS, `Picking_Management` | Peso del pedido y de cada línea del detalle (cantidad × `OITM.SWeight1`) + backfill; reemplaza el SP de Notif_05 |
 | `supabase/notif_01_schema.sql` | Supabase (ya aplicado) | Esquema `notif`: catálogo, `pedido`, `evento`, funciones |
 | `supabase/notif_04_vendedor_y_vista.sql` | Supabase (ya aplicado) | Vendedor, `fecha_estado`, vista `v_pedidos_activos` |
 | `supabase/notif_02_usuario_n8n.sql` | Supabase (ya aplicado) | Usuario `notif_n8n` de solo lectura + funciones de envío |
@@ -31,6 +32,7 @@ SAP + Picking_Management ──(sync_notif.ps1 cada 10 min)──► Supabase no
 | `supabase/notif_06_almacen_en_vista.sql` | Supabase (ya aplicado) | Columna `almacen` en la vista |
 | `supabase/notif_07_condiciones_y_detalle.sql` | Supabase (ya aplicado) | Detalle del pedido, condiciones de entrega y `mapa_url` |
 | `supabase/notif_08_sucursal.sql` | Supabase (ya aplicado) | `sucursal`, `tipo_sucursal`, `centro_costo` |
+| `supabase/notif_09_peso.sql` | Supabase (ya aplicado) | `peso_kg` |
 | `supabase/notif_03_prueba.sql` | Supabase | Prueba de humo (pedido ficticio `ZZ`, se borra solo) |
 | `notif/generar_pdf.py` | Cualquier PC con Python | Regenera el PDF del instructivo desde el `.md` |
 | `notif/sync_notif.ps1` | Servidor del app | El sync |

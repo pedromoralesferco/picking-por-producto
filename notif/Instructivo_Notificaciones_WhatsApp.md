@@ -1,6 +1,6 @@
 # Instructivo Supabase — Notificaciones WhatsApp a clientes
 
-8 de diciembre de 2026 · Pedro Morales
+11 de diciembre de 2026 · Pedro Morales
 
 ## Resumen
 
@@ -79,7 +79,8 @@ Desde el 17 de noviembre de 2026, cada pedido trae también sus artículos y las
 
 | Columna | Qué es | Campo en SAP | Viene lleno en |
 | --- | --- | --- | --- |
-| `detalle` | Artículos del almacén que despacha, sin precios (ver ejemplo abajo) | Líneas de la OV | todas las OV abiertas |
+| `detalle` | Artículos del almacén que despacha, sin precios, con el peso de cada línea (ver ejemplo abajo) | Líneas de la OV | todas las OV abiertas |
+| `peso_kg` | Peso total del pedido en kg: suma de cantidad × peso unitario de cada línea | Líneas de la OV × `OITM.SWeight1` | 100 % |
 | `instrucciones_entrega` | Instrucciones de entrega | `U_FE_InstEntrega` | 16 % |
 | `comentarios` | Comentarios de la OV escritos por ventas | `Comments` | 91 % |
 | `ton_max` | Toneladas máximas del camión que puede ingresar | `U_FE_TonMax` | 9 % |
@@ -98,9 +99,9 @@ Ejemplo de `detalle`, una lista con una entrada por artículo:
 
 ```json
 [
-  { "linea": 0, "codigo": "060466", "cantidad": 1, "unidad": "CAJA",
+  { "linea": 0, "codigo": "060466", "cantidad": 1, "unidad": "CAJA", "peso_kg": 20,
     "descripcion": "MAGNET SMOKE MEMSMO04N MATE RECT. 60 X 60" },
-  { "linea": 1, "codigo": "001787", "cantidad": 150, "unidad": "ST",
+  { "linea": 1, "codigo": "001787", "cantidad": 150, "unidad": "ST", "peso_kg": 3000,
     "descripcion": "CEMIX PSP GRIS SACO 20KG 33811" }
 ]
 ```

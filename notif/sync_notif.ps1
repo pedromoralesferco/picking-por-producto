@@ -247,6 +247,8 @@ ORDER BY FechaRecibido
                 centro_costo          = Opc $r 'CentroCosto'
                 sucursal              = Opc $r 'Sucursal'
                 tipo_sucursal         = Opc $r 'TipoSucursal'
+                # peso del pedido en kg (Notif_06): suma de cantidad x peso de cada linea
+                peso_kg               = $(if ($null -eq (Opc $r 'PesoKg')) { $null } else { ([decimal](Opc $r 'PesoKg')).ToString($inv) })
             }
         })
         $json = ConvertTo-Json -InputObject @{ filas = $filas; silencioso = [bool]$Silencioso } -Depth 5 -Compress
