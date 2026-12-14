@@ -909,6 +909,11 @@ async function cerrarPedido(idOrderPicking) {
             body: JSON.stringify({ idOrderPicking })
         });
         if (!res.ok) { const d = await res.json(); alert(d.error); return; }
+        if (typeof selectedRetiraId !== 'undefined' && selectedRetiraId) {
+            await cargarRetira();
+            await renderRetiraDetalle();
+            return;
+        }
         await loadRutas();
         if (selectedRoutePlanId) {
             const ruta = rutasCache.find(r => r.ID_RoutePlan === selectedRoutePlanId);

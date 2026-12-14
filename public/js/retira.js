@@ -130,8 +130,6 @@ async function renderRetiraDetalle() {
     const abierta = g === 'pend' || g === 'asig';
     const fmtHora = t => t ? new Date(t).toLocaleString('es-GT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
     const botones = `
-        ${abierta ? `<button class="btn-iniciar" onclick="openPickerModalOrder(${p.ID_OrderPicking}, ${p.ID_Operario ? 'true' : 'false'})">
-            <i class="bi bi-person-${p.ID_Operario ? 'gear' : 'plus'}"></i> ${p.ID_Operario ? 'Reasignar' : 'Asignar operario'}</button>` : ''}
         ${g !== 'entregado' ? `<button class="btn-finalizar btn-quitar" onclick="abrirQuitarRetira(${p.ID_OrderPicking})">
             <i class="bi bi-x-circle"></i> Quitar del tablero</button>` : ''}`;
     const fin = p.FechaEntregaSAP ? ` data-timer-end="${p.FechaEntregaSAP}"` : '';
@@ -160,9 +158,18 @@ async function renderRetiraDetalle() {
             <div class="kpi-card"><div class="kpi-value">${p.TotalUnidades || 0}</div><div class="kpi-label">Unidades</div></div>
             <div class="kpi-card"><div class="kpi-value" style="color:var(--success)">${formatEntero(p.PesoTotal || 0)}</div><div class="kpi-label">Kg Totales</div></div>
         </div>
-        <div class="pedidos-header"><i class="bi bi-list-check"></i><h6>Líneas (avance desde Lisa)</h6></div>
-        <div class="pedido-card"><div class="tareas-container" id="pedido-detail-${p.ID_OrderPicking}" style="display:block"></div></div>`;
-    await renderPedidoDetalle(p.ID_OrderPicking, document.getElementById(`pedido-detail-${p.ID_OrderPicking}`));
+        <div class="pedidos-header"><i class="bi bi-receipt"></i><h6>Pedido</h6></div>
+        <div id="pedidosList">${renderPedido(p.ID_RoutePlan, pedidoComoRuta(p))}</div>`;
+}
+
+// Misma tarjeta de pedido que en rutas (HUB): se asigna el pedido completo y las
+// líneas se ven (y se reparten) solo al desplegarlas con la flecha.
+function pedidoComoRuta(p) {
+    return Object.assign({}, p, {
+        TotalLineas: p.LineasTotal || 0,
+        FechaFin: p.FechaListo,
+        Estado: grupoRetira(p) === 'entregado' ? 'Finalizado' : p.Estado
+    });
 }
 
 // Refresco: lista y, si está abierto, el detalle (sin redibujar mientras hay un modal abierto
@@ -174,7 +181,8 @@ async function refrescarRetira() {
     const modalAbierto = ['pickerModal', 'liberarModal', 'quitarModal']
         .some(id => { const m = document.getElementById(id); return m && m.style.display !== 'none'; });
     const marcadas = document.querySelector('#panelDetalle .linea-chk:checked');
-    if (!modalAbierto && !marcadas) await renderRetiraDetalle();
+    const escribiendo = document.activeElement && document.activeElement.classList.contains('etq-input');
+    if (!modalAbierto && !marcadas && !escribiendo) await renderRetiraDetalle();
 }
 
 // ── Liberar OV ──
