@@ -294,6 +294,16 @@
                 });
             }
 
+            if (isAdmin || permisos.includes('calidad')) {
+                modules.push({
+                    href: '/calidad',
+                    icon: 'bi-clipboard-check',
+                    iconClass: 'despacho',
+                    title: 'Calidad',
+                    desc: 'Auditoria ciega por licencia: cuenta la tarima y compara contra Lisa.'
+                });
+            }
+
             if (isAdmin || permisos.includes('rutas_locales')) {
                 modules.push({
                     href: '/rutas-locales',

@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Calidad - Picking por Producto</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root { --ink:#1b1b1b; --gold:#d4a826; --line:#e3e5e8; --mut:#6b7280; --bad:#c0392b; --badbg:#fdecea; --ok:#2e7d32; --okbg:#e8f5e9; --warn:#8a5a00; --warnbg:#fff4e0; }
+  body { font-family:-apple-system,'Segoe UI',Roboto,sans-serif; color:var(--ink); background:#f3f4f6; min-height:100vh; }
+  button, input, select { font-family:inherit; }
+  .bar { background:#1f1f1f; color:#fff; padding:0.65rem 1rem; display:flex; align-items:center; gap:0.8rem; position:sticky; top:0; z-index:20; }
+  .bar a.back { color:#bbb; text-decoration:none; font-size:1.1rem; }
+  .bar h1 { font-size:1.05rem; font-weight:800; }
+  .bar .centro { color:var(--gold); font-weight:800; font-size:0.85rem; }
+  .bar .sp { flex:1; }
+  .seg { display:flex; background:#2b2b2b; border:1px solid #444; border-radius:9px; overflow:hidden; }
+  .seg button { border:none; background:none; padding:0.45rem 0.85rem; font-size:0.84rem; font-weight:700; color:#bbb; cursor:pointer; }
+  .seg button.on { background:#111; color:var(--gold); }
+  .wrap { max-width:980px; margin:0 auto; padding:1rem 1rem 4rem; }
+  .card { background:#fff; border-radius:12px; box-shadow:0 1px 3px rgba(0,0,0,0.08); padding:1rem 1.1rem; margin-bottom:0.9rem; }
+  .paso { font-size:0.7rem; font-weight:800; text-transform:uppercase; letter-spacing:0.06em; color:#8a8f98; margin-bottom:0.5rem; }
+  .fila { display:flex; gap:0.6rem; align-items:center; flex-wrap:wrap; }
+  input.grande { flex:1; min-width:200px; border:2px solid #cfd3d8; border-radius:10px; padding:0.75rem 0.9rem; font-size:1.1rem; font-weight:700; letter-spacing:0.02em; }
+  input.grande:focus, input.cant:focus { outline:none; border-color:var(--gold); }
+  .btn { border:none; border-radius:10px; padding:0.75rem 1.1rem; font-size:0.95rem; font-weight:800; cursor:pointer; background:#222; color:var(--gold); }
+  .btn:disabled { opacity:0.45; cursor:default; }
+  .btn.sec { background:#fff; color:#333; border:1px solid #cfd3d8; }
+  .btn.ok { background:var(--ok); color:#fff; }
+  .lic-h { display:flex; align-items:baseline; gap:0.7rem; flex-wrap:wrap; }
+  .lic-h b { font-size:1.35rem; font-weight:800; }
+  .lic-h .cambiar { margin-left:auto; background:none; border:none; color:var(--mut); font-weight:700; cursor:pointer; font-size:0.85rem; }
+  .meta { font-size:0.84rem; color:#444; margin-top:0.35rem; line-height:1.5; }
+  .meta span { display:inline-block; margin-right:0.9rem; }
+  .nota { border-radius:9px; padding:0.55rem 0.75rem; font-size:0.84rem; margin-top:0.6rem; background:var(--warnbg); color:var(--warn); }
+  .err { border-radius:9px; padding:0.6rem 0.8rem; font-size:0.88rem; margin-top:0.6rem; background:var(--badbg); color:#8e2a1f; }
+  .buscador { position:relative; flex:1; min-width:220px; }
+  .buscador input { width:100%; }
+  .sug { position:absolute; left:0; right:0; top:calc(100% + 4px); background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,0.12); max-height:330px; overflow:auto; z-index:10; display:none; }
+  .sug.on { display:block; }
+  .sug div { padding:0.6rem 0.8rem; cursor:pointer; border-bottom:1px solid #f1f2f4; font-size:0.88rem; }
+  .sug div:hover, .sug div.act { background:#fffbf0; }
+  .sug div b { font-variant-numeric:tabular-nums; margin-right:0.5rem; }
+  .sug div small { color:var(--mut); margin-left:0.3rem; }
+  table { width:100%; border-collapse:collapse; }
+  th { text-align:left; font-size:0.66rem; text-transform:uppercase; letter-spacing:0.05em; color:#8a8f98; padding:0.5rem 0.55rem; border-bottom:1px solid var(--line); white-space:nowrap; }
+  td { padding:0.55rem 0.55rem; border-bottom:1px solid #f0f1f3; font-size:0.88rem; vertical-align:middle; }
+  td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  td small { display:block; color:var(--mut); font-size:0.74rem; }
+  input.cant { width:110px; border:2px solid #cfd3d8; border-radius:8px; padding:0.45rem 0.55rem; font-size:1rem; font-weight:700; text-align:right; }
+  .um { font-size:0.72rem; color:var(--mut); font-weight:700; margin-left:0.3rem; }
+  .quitar { background:none; border:none; color:#aaa; font-size:1.1rem; cursor:pointer; }
+  .vacio { color:#8a8f98; text-align:center; padding:1.6rem 1rem; font-size:0.9rem; }
+  .acciones { display:flex; justify-content:flex-end; gap:0.6rem; margin-top:0.9rem; }
+  .banner { border-radius:12px; padding:1rem 1.1rem; display:flex; align-items:center; gap:0.8rem; margin-bottom:0.8rem; }
+  .banner i { font-size:2rem; }
+  .banner b { font-size:1.3rem; display:block; }
+  .banner.ok { background:var(--okbg); color:var(--ok); } .banner.bad { background:var(--badbg); color:var(--bad); }
+  .kpis { display:grid; grid-template-columns:repeat(4,1fr); gap:0.6rem; margin-bottom:0.9rem; }
+  .kpi { background:#fff; border-radius:10px; padding:0.65rem 0.85rem; box-shadow:0 1px 3px rgba(0,0,0,0.07); }
+  .kpi b { display:block; font-size:1.4rem; font-weight:800; }
+  .kpi span { font-size:0.74rem; color:var(--mut); font-weight:600; }
+  .est { font-size:0.7rem; font-weight:800; border-radius:20px; padding:0.15rem 0.55rem; white-space:nowrap; }
+  .est.Correcto { background:var(--okbg); color:var(--ok); }
+  .est.Faltante, .est.No { background:var(--badbg); color:var(--bad); }
+  .est.Sobrante { background:var(--warnbg); color:var(--warn); }
+  .est.Con { background:var(--badbg); color:var(--bad); }
+  .dif-neg { color:var(--bad); font-weight:800; } .dif-pos { color:var(--warn); font-weight:800; }
+  tr.click { cursor:pointer; } tr.click:hover td { background:#fafbfc; }
+  .hist-top { display:flex; align-items:center; gap:0.6rem; margin-bottom:0.8rem; }
+  .hist-top select { border:1px solid #cfd3d8; border-radius:8px; padding:0.45rem 0.6rem; font-weight:700; background:#fff; }
+  .oculto { display:none !important; }
+  .solo-movil { display:none; }
+  @media (max-width: 640px) { .solo-movil { display:block; margin-top:0.25rem; } }
+  tr.r-Faltante td:first-child, tr.r-No td:first-child { box-shadow:inset 4px 0 0 var(--bad); }
+  tr.r-Sobrante td:first-child { box-shadow:inset 4px 0 0 #e0a100; }
+  tr.r-Correcto td:first-child { box-shadow:inset 4px 0 0 var(--ok); }
+  @media (max-width: 640px) {
+    .kpis { grid-template-columns:repeat(2,1fr); } td.desk, th.desk { display:none; }
+    .bar { gap:0.5rem; padding:0.6rem 0.7rem; } .bar .centro { display:none; } .seg button { padding:0.4rem 0.6rem; }
+    .wrap { padding:0.7rem 0.6rem 4rem; } .card { padding:0.85rem 0.8rem; }
+    td, th { padding-left:0.4rem; padding-right:0.4rem; } td small { font-size:0.7rem; }
+    input.cant { width:80px; } .um { display:block; margin:0.15rem 0 0; text-align:right; }
+  }
+</style>
+</head>
+<body>
+<div class="bar">
+  <a class="back" href="/dashboard" title="Volver"><i class="bi bi-arrow-left"></i></a>
+  <h1>Calidad</h1>
+  <span class="centro" id="centro"></span>
+  <span class="sp"></span>
+  <div class="seg">
+    <button id="tabAuditar" class="on" onclick="verTab('auditar')">Auditar</button>
+    <button id="tabHist" onclick="verTab('hist')">Historial</button>
+  </div>
+</div>
+
+<div class="wrap">
+  <!-- ── Auditar ── -->
+  <div id="vAuditar">
+    <div class="card" id="pLic">
+      <div class="paso">1 · Licencia</div>
+      <div class="fila">
+        <input class="grande" id="licInput" placeholder="Escanea o escribe la licencia" autocomplete="off" autocapitalize="characters" onkeydown="if(event.key==='Enter') buscarLicencia()">
+        <button class="btn" id="licBtn" onclick="buscarLicencia()">Buscar</button>
+      </div>
+      <div id="licErr" class="err oculto"></div>
+    </div>
+
+    <div class="card oculto" id="pLicOk">
+      <div class="lic-h"><span class="paso" style="margin:0">Licencia</span><b id="licNombre"></b>
+        <button class="cambiar" onclick="reiniciar()"><i class="bi bi-arrow-repeat"></i> Cambiar</button></div>
+      <div class="meta" id="licMeta"></div>
+      <div id="licNotas"></div>
+    </div>
+
+    <div class="card oculto" id="pConteo">
+      <div class="paso">2 · Lo que hay en la tarima</div>
+      <div class="fila">
+        <div class="buscador">
+          <input class="grande" id="artInput" placeholder="SKU o descripción" autocomplete="off" oninput="buscarArticulo()" onkeydown="teclaArticulo(event)">
+          <div class="sug" id="sug"></div>
+        </div>
+      </div>
+      <table style="margin-top:0.8rem">
+        <thead><tr><th>Artículo</th><th class="n">Cantidad</th><th></th></tr></thead>
+        <tbody id="lineas"></tbody>
+      </table>
+      <div id="conteoErr" class="err oculto"></div>
+      <div class="acciones">
+        <button class="btn ok" id="guardarBtn" onclick="guardar()" disabled><i class="bi bi-check2-circle"></i> 3 · Guardar y ver resultado</button>
+      </div>
+    </div>
+
+    <div class="oculto" id="pResultado"></div>
+  </div>
+
+  <!-- ── Historial ── -->
+  <div id="vHist" class="oculto">
+    <div class="hist-top">
+      <select id="dias" onchange="cargarHistorial()">
+        <option value="1">Hoy</option><option value="7" selected>Últimos 7 días</option><option value="30">Últimos 30 días</option><option value="90">Últimos 90 días</option>
+      </select>
+    </div>
+    <div class="kpis" id="kpis"></div>
+    <div class="card" style="padding:0.4rem 0.6rem; overflow-x:auto">
+      <table>
+        <thead><tr><th>Fecha</th><th>Licencia</th><th class="desk">Documentos</th><th class="n">Líneas OK</th><th class="n desk">Unidades</th><th class="desk">Auditor</th><th>Resultado</th></tr></thead>
+        <tbody id="hist"></tbody>
+      </table>
+    </div>
+    <div class="oculto" id="histDetalle"></div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const num = n => { const v = Number(n); return Number.isInteger(v) ? String(v) : v.toLocaleString('es-GT', { maximumFractionDigits: 3 }); };
+const fechaCorta = f => f ? new Date(f).toLocaleString('es-GT', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' }) : '';
+
+let lic = null, inicio = null, lineas = [], sugs = [], sugAct = -1, tBusca = null, guardando = false;
+
+async function api(url, opt) {
+  const r = await fetch('/api/calidad' + url, Object.assign({ credentials: 'same-origin' }, opt || {}));
+  if (r.status === 401) { location.href = '/login'; throw new Error('Sesión vencida'); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || 'Error ' + r.status);
+  return d;
+}
+function mostrarErr(id, msg) { const e = $(id); e.textContent = msg || ''; e.classList.toggle('oculto', !msg); }
+
+// ── Paso 1: licencia ──
+async function buscarLicencia() {
+  const v = $('licInput').value.trim();
+  if (!v) return;
+  mostrarErr('licErr', '');
+  $('licBtn').disabled = true;
+  try {
+    const d = await api('/licencias/' + encodeURIComponent(v));
+    lic = d; inicio = Date.now(); lineas = [];
+    $('licNombre').textContent = d.licencia;
+    $('licMeta').innerHTML =
+      `<span><i class="bi bi-file-earmark-text"></i> ${d.documentos.length ? d.documentos.map(esc).join(', ') : 'Sin documento en los últimos días'}</span>` +
+      (d.cuadro ? `<span><i class="bi bi-truck"></i> Cuadro ${esc(d.cuadro)}</span>` : '');
+    let notas = '';
+    if (d.despachada) notas += `<div class="nota"><i class="bi bi-info-circle"></i> Lisa ya no tiene inventario en esta licencia (ya se despachó). Se comparará contra lo que se pickeó en ella.</div>`;
+    if (d.auditoriasPrevias) notas += `<div class="nota"><i class="bi bi-clock-history"></i> Ya se auditó ${d.auditoriasPrevias} ${d.auditoriasPrevias === 1 ? 'vez' : 'veces'} (la última ${esc(fechaCorta(d.ultimaAuditoria))}). Esta se guarda como reauditoría y no cuenta en los indicadores.</div>`;
+    $('licNotas').innerHTML = notas;
+    $('pLic').classList.add('oculto'); $('pLicOk').classList.remove('oculto'); $('pConteo').classList.remove('oculto');
+    $('pResultado').classList.add('oculto');
+    pintarLineas();
+    $('artInput').value = ''; $('artInput').focus();
+  } catch (e) { mostrarErr('licErr', e.message); $('licInput').select(); }
+  finally { $('licBtn').disabled = false; }
+}
+
+function reiniciar() {
+  if (lineas.length && !confirm('Se descarta lo que llevas contado. ¿Cambiar de licencia?')) return;
+  lic = null; lineas = []; inicio = null;
+  $('pLic').classList.remove('oculto'); $('pLicOk').classList.add('oculto'); $('pConteo').classList.add('oculto'); $('pResultado').classList.add('oculto');
+  mostrarErr('licErr', ''); mostrarErr('conteoErr', '');
+  $('licInput').value = ''; $('licInput').focus();
+}
+
+// ── Paso 2: artículos ──
+function buscarArticulo() {
+  clearTimeout(tBusca);
+  const q = $('artInput').value.trim();
+  if (q.length < 2) { cerrarSug(); return; }
+  tBusca = setTimeout(async () => {
+    try {
+      const r = await api('/articulos?q=' + encodeURIComponent(q));
+      if ($('artInput').value.trim() !== q) return;
+      sugs = r; sugAct = r.length ? 0 : -1; pintarSug();
+    } catch (e) { sugs = []; pintarSug(e.message); }
+  }, 220);
+}
+function pintarSug(msg) {
+  const s = $('sug');
+  s.innerHTML = sugs.length
+    ? sugs.map((a, i) => `<div class="${i === sugAct ? 'act' : ''}" onmousedown="elegir(${i})"><b>${esc(a.codigo)}</b>${esc(a.descripcion || '(sin descripción)')}${a.um ? `<small>${esc(a.um)}</small>` : ''}</div>`).join('')
+    : `<div style="cursor:default;color:#8a8f98">${esc(msg || 'Sin resultados')}</div>`;
+  s.classList.add('on');
+}
+function cerrarSug() { $('sug').classList.remove('on'); sugs = []; sugAct = -1; }
+function teclaArticulo(ev) {
+  if (ev.key === 'ArrowDown' && sugs.length) { ev.preventDefault(); sugAct = (sugAct + 1) % sugs.length; pintarSug(); }
+  else if (ev.key === 'ArrowUp' && sugs.length) { ev.preventDefault(); sugAct = (sugAct - 1 + sugs.length) % sugs.length; pintarSug(); }
+  else if (ev.key === 'Escape') cerrarSug();
+  else if (ev.key === 'Enter') {
+    ev.preventDefault();
+    const q = $('artInput').value.trim();
+    // Un SKU escaneado o escrito completo se agrega directo
+    const exacto = sugs.find(a => String(a.codigo).toUpperCase() === q.toUpperCase());
+    if (exacto) return elegir(sugs.indexOf(exacto));
+    if (sugAct >= 0 && sugs[sugAct]) return elegir(sugAct);
+    if (q.length >= 2) { clearTimeout(tBusca); api('/articulos?q=' + encodeURIComponent(q)).then(r => {
+      const ex = r.find(a => String(a.codigo).toUpperCase() === q.toUpperCase());
+      if (ex) { sugs = [ex]; elegir(0); } else { sugs = r; sugAct = r.length ? 0 : -1; pintarSug(); }
+    }).catch(e => pintarSug(e.message)); }
+  }
+}
+function elegir(i) {
+  const a = sugs[i]; if (!a) return;
+  cerrarSug(); $('artInput').value = '';
+  let l = lineas.find(x => x.codigo === a.codigo);
+  if (!l) { l = { codigo: a.codigo, descripcion: a.descripcion, um: a.um, cantidad: '' }; lineas.unshift(l); }
+  pintarLineas();
+  const inp = document.querySelector(`input.cant[data-cod="${CSS.escape(a.codigo)}"]`);
+  if (inp) { inp.focus(); inp.select(); }
+}
+function pintarLineas() {
+  $('lineas').innerHTML = lineas.length ? lineas.map((l, i) => `
+    <tr><td><b>${esc(l.codigo)}</b><small>${esc(l.descripcion || '')}</small></td>
+      <td class="n"><input class="cant" type="number" inputmode="decimal" min="0" step="any" data-cod="${esc(l.codigo)}" value="${esc(l.cantidad)}"
+        oninput="lineas[${i}].cantidad=this.value; habilitar()" onkeydown="if(event.key==='Enter'){event.preventDefault(); $('artInput').focus();}"><span class="um">${esc(l.um || '')}</span></td>
+      <td class="n"><button class="quitar" title="Quitar" onclick="lineas.splice(${i},1); pintarLineas()"><i class="bi bi-x-lg"></i></button></td></tr>`).join('')
+    : `<tr><td colspan="3" class="vacio">Busca cada artículo que encuentres en la tarima y escribe cuántos hay.</td></tr>`;
+  habilitar();
+}
+function habilitar() { $('guardarBtn').disabled = guardando || !lineas.length; }
+
+// ── Paso 3: guardar ──
+async function guardar() {
+  mostrarErr('conteoErr', '');
+  const sinCant = lineas.filter(l => String(l.cantidad).trim() === '');
+  if (sinCant.length) { mostrarErr('conteoErr', 'Falta la cantidad de: ' + sinCant.map(l => l.codigo).join(', ')); return; }
+  const malas = lineas.filter(l => !(Number(l.cantidad) >= 0));
+  if (malas.length) { mostrarErr('conteoErr', 'Cantidad inválida en: ' + malas.map(l => l.codigo).join(', ')); return; }
+  if (!confirm(`¿Guardar el conteo de ${lineas.length} ${lineas.length === 1 ? 'artículo' : 'artículos'}? Después ya no se puede cambiar.`)) return;
+  guardando = true; habilitar();
+  try {
+    const r = await api('/auditorias', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ licencia: lic.licencia, segundos: Math.round((Date.now() - inicio) / 1000), lineas: lineas.map(l => ({ codigo: l.codigo, cantidad: Number(l.cantidad) })) }) });
+    $('pConteo').classList.add('oculto');
+    $('pResultado').innerHTML = resultadoHtml(r, true);
+    $('pResultado').classList.remove('oculto');
+    lineas = [];
+  } catch (e) { mostrarErr('conteoErr', e.message); }
+  finally { guardando = false; habilitar(); }
+}
+
+function resultadoHtml(r, conBoton) {
+  const ok = r.resultado === 'Correcto';
+  const filas = r.lineas.map(l => {
+    const d = Number(l.diferencia);
+    const clase = esc(String(l.estado).split(' ')[0]);
+    return `<tr class="r-${clase}"><td><b>${esc(l.codigo)}</b><small>${esc(l.descripcion || '')}</small><small class="solo-movil"><span class="est ${clase}">${esc(l.estado)}</span></small></td>
+      <td class="n">${num(l.esperado)}</td><td class="n">${num(l.contado)}</td>
+      <td class="n ${d < 0 ? 'dif-neg' : d > 0 ? 'dif-pos' : ''}">${d > 0 ? '+' : ''}${num(d)}</td>
+      <td class="desk"><span class="est ${clase}">${esc(l.estado)}</span></td></tr>`;
+  }).join('');
+  return `
+    <div class="banner ${ok ? 'ok' : 'bad'}"><i class="bi ${ok ? 'bi-check-circle-fill' : 'bi-exclamation-triangle-fill'}"></i>
+      <div><b>${ok ? 'Tarima correcta' : 'Tarima con diferencias'}</b>Licencia ${esc(r.licencia)}${r.cuadro ? ' · Cuadro ' + esc(r.cuadro) : ''}${r.documentos && r.documentos.length ? ' · ' + r.documentos.map(esc).join(', ') : ''}</div></div>
+    <div class="kpis">
+      <div class="kpi"><b>${r.correctas}/${r.lineasEsperadas}</b><span>Líneas correctas</span></div>
+      <div class="kpi"><b>${r.faltante}</b><span>Con faltante</span></div>
+      <div class="kpi"><b>${r.sobrante + r.noEsperadas}</b><span>Sobrante o no esperado</span></div>
+      <div class="kpi"><b>${num(r.unidadesContadas)} / ${num(r.unidadesEsperadas)}</b><span>Unidades contadas / esperadas</span></div>
+    </div>
+    <div class="card" style="overflow-x:auto">
+      <table><thead><tr><th>Artículo</th><th class="n">Esperado</th><th class="n">Contado</th><th class="n">Dif.</th><th class="desk">Estado</th></tr></thead><tbody>${filas}</tbody></table>
+      ${r.fuente === 'Historial' ? '<div class="nota">Comparado contra lo pickeado en la licencia (Lisa ya no tenía inventario en ella).</div>' : ''}
+      ${conBoton ? '<div class="acciones"><button class="btn" onclick="reiniciar()"><i class="bi bi-upc-scan"></i> Auditar otra licencia</button></div>' : ''}
+    </div>`;
+}
+
+// ── Historial ──
+function verTab(t) {
+  $('tabAuditar').classList.toggle('on', t === 'auditar'); $('tabHist').classList.toggle('on', t === 'hist');
+  $('vAuditar').classList.toggle('oculto', t !== 'auditar'); $('vHist').classList.toggle('oculto', t !== 'hist');
+  if (t === 'hist') cargarHistorial(); else if (!lic) $('licInput').focus();
+}
+async function cargarHistorial() {
+  $('histDetalle').classList.add('oculto');
+  $('hist').innerHTML = '<tr><td colspan="7" class="vacio">Cargando…</td></tr>';
+  try {
+    const d = await api('/auditorias?dias=' + $('dias').value);
+    const k = d.indicadores;
+    $('kpis').innerHTML = `
+      <div class="kpi"><b>${k.tarimas}</b><span>Tarimas auditadas${k.reauditorias ? ` (+${k.reauditorias} reauditoría${k.reauditorias === 1 ? '' : 's'})` : ''}</span></div>
+      <div class="kpi"><b>${k.tarimasCorrectas}</b><span>Tarimas correctas</span></div>
+      <div class="kpi"><b>${k.pctTarimasCorrectas == null ? '—' : k.pctTarimasCorrectas + '%'}</b><span>% tarimas correctas</span></div>
+      <div class="kpi"><b>${k.pctLineasCorrectas == null ? '—' : k.pctLineasCorrectas + '%'}</b><span>% líneas correctas</span></div>`;
+    $('hist').innerHTML = d.auditorias.length ? d.auditorias.map(a => `
+      <tr class="click" onclick="verDetalle(${a.id})"><td>${esc(fechaCorta(a.fecha))}</td><td><b>${esc(a.licencia)}</b>${a.cuadro ? `<small>Cuadro ${esc(a.cuadro)}</small>` : ''}${a.intento > 1 ? `<small>Reauditoría ${a.intento - 1}</small>` : ''}</td>
+        <td class="desk"><small style="color:#333">${esc(a.documentos || '')}</small></td>
+        <td class="n">${a.correctas}/${a.lineasEsperadas}</td><td class="n desk">${num(a.unidadesContadas)} / ${num(a.unidadesEsperadas)}</td>
+        <td class="desk">${esc(a.auditor || '')}</td><td><span class="est ${a.resultado === 'Correcto' ? 'Correcto' : 'Con'}">${esc(a.resultado)}</span></td></tr>`).join('')
+      : '<tr><td colspan="7" class="vacio">Sin auditorías en este periodo.</td></tr>';
+  } catch (e) { $('hist').innerHTML = `<tr><td colspan="7" class="vacio">${esc(e.message)}</td></tr>`; }
+}
+async function verDetalle(id) {
+  try {
+    const r = await api('/auditorias/' + id);
+    $('histDetalle').innerHTML = `<div class="paso" style="margin-top:0.6rem">Auditoría del ${esc(fechaCorta(r.fecha))} · ${esc(r.auditor || '')}</div>` + resultadoHtml(r, false);
+    $('histDetalle').classList.remove('oculto');
+    $('histDetalle').scrollIntoView({ behavior: 'smooth' });
+  } catch (e) { alert(e.message); }
+}
+
+document.addEventListener('click', ev => { if (!ev.target.closest('.buscador')) cerrarSug(); });
+fetch('/api/auth/me', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : null).then(d => {
+  const u = d && (d.user || d);
+  if (u && (u.selectedCentroNombre || u.selectedCentroCodigo)) $('centro').textContent = u.selectedCentroNombre || u.selectedCentroCodigo;
+}).catch(() => {});
+$('licInput').focus();
+</script>
+</body>
+</html>

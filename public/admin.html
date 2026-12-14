@@ -575,6 +575,7 @@
                         <label><input type="checkbox" id="permPlanificacion" value="planificacion"> Planificacion con Claude (conector MCP, solo lectura)</label>
                         <label><input type="checkbox" id="permRutasLocales" value="rutas_locales"> Rutas Locales (entregas por bodega)</label>
                         <label><input type="checkbox" id="permCargarRutas" value="planificador"> Cargar Rutas (subir plantilla al staging y correr el robot)</label>
+                        <label><input type="checkbox" id="permCalidad" value="calidad"> Calidad (auditoria ciega por licencia)</label>
                     </div>
                     <p class="hint">Admin y SuperAdmin tienen todos los modulos automaticamente</p>
                 </div>
@@ -859,6 +860,7 @@
             document.getElementById('permPlanificacion').checked = user ? user.permisos.includes('planificacion') : false;
             document.getElementById('permRutasLocales').checked = user ? user.permisos.includes('rutas_locales') : false;
             document.getElementById('permCargarRutas').checked = user ? user.permisos.includes('planificador') : false;
+            document.getElementById('permCalidad').checked = user ? user.permisos.includes('calidad') : false;
             tiendasSel = new Set(user ? (user.centros || []).filter(id => tiendas.some(t => t.ID_Centro === id)) : []);
             document.getElementById('tiendaBuscar').value = '';
             pintarTiendas();
@@ -934,6 +936,7 @@
             if (document.getElementById('permPlanificacion').checked) data.permisos.push('planificacion');
             if (document.getElementById('permRutasLocales').checked) data.permisos.push('rutas_locales');
             if (document.getElementById('permCargarRutas').checked) data.permisos.push('planificador');
+            if (document.getElementById('permCalidad').checked) data.permisos.push('calidad');
             data.email = document.getElementById('userEmail').value.trim();
             data.paises = data.rol === 'Admin' ? [...document.querySelectorAll('.paisCb:checked')].map(cb => cb.value) : [];
             if (data.rol === 'Admin' && !data.paises.length) { alert('Marca al menos un pais para el Admin'); return; }
