@@ -881,6 +881,7 @@ router.get('/despacho/despachados-hoy', async (req, res) => {
             ${DESPACHO_RUTA_SELECT}
             WHERE orp.EstadoDespacho = 'Finalizado'
               AND orp.FechaDespachoFin >= CAST(GETDATE() AS date)
+              AND ISNULL(orp.TipoRuta, 'Ruta') <> 'Retira'
               ${centroFilter}
             ORDER BY orp.FechaDespachoFin DESC, orp.RouteNumber DESC
         `);
@@ -920,7 +921,7 @@ router.get('/despacho/buscar', async (req, res) => {
             ) m
             INNER JOIN (${DESPACHO_RUTA_SELECT}) r ON r.ID_RoutePlan = m.ID_RoutePlan
             INNER JOIN OrderRoutePlan orp ON orp.ID_RoutePlan = m.ID_RoutePlan
-            WHERE 1 = 1 ${centroFilter}
+            WHERE ISNULL(orp.TipoRuta, 'Ruta') <> 'Retira' ${centroFilter}
             ORDER BY r.RouteNumber DESC
         `);
         // Una fila por cuadro (una OV puede aparecer en el app y en SAP a la vez)

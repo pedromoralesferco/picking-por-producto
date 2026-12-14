@@ -167,6 +167,16 @@ try {
     console.error('AVISO: Rutas Locales deshabilitado (fallo al cargar el modulo):', err.message);
 }
 
+// Planificación (conector MCP "Ferco Planificación", blindado): API de lectura
+// autenticada por pase (Bearer de Supabase Auth), no por sesión.
+try {
+    const planificacionApiRoutes = require('./routes/planificacion-api');
+    app.use('/api/planificacion', planificacionApiRoutes);
+    console.log('Modulo Planificacion (MCP) cargado.');
+} catch (err) {
+    console.error('AVISO: Planificacion (MCP) deshabilitada (fallo al cargar el modulo):', err.message);
+}
+
 // Cliente retira (México, blindado): tablero en Gestión, Liberar/Quitar OV y la
 // pantalla pública de sala de espera por centro (solo lectura, nombres abreviados).
 try {
@@ -178,16 +188,6 @@ try {
     console.log('Modulo Cliente Retira cargado.');
 } catch (err) {
     console.error('AVISO: Cliente Retira deshabilitado (fallo al cargar el modulo):', err.message);
-}
-
-// Planificación (conector MCP "Ferco Planificación", blindado): API de lectura
-// autenticada por pase (Bearer de Supabase Auth), no por sesión.
-try {
-    const planificacionApiRoutes = require('./routes/planificacion-api');
-    app.use('/api/planificacion', planificacionApiRoutes);
-    console.log('Modulo Planificacion (MCP) cargado.');
-} catch (err) {
-    console.error('AVISO: Planificacion (MCP) deshabilitada (fallo al cargar el modulo):', err.message);
 }
 
 app.use('/api', apiRoutes);

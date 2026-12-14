@@ -76,7 +76,7 @@ router.get('/plan-despachos', requireReportes, async (req, res) => {
             // cuadros visibles (antes agregaban todo el histórico del centro).
             const VISIBLES = `
                 SELECT v.RouteNumber, v.ID_RoutePlan FROM OrderRoutePlan v
-                WHERE v.ID_Centro = @centro
+                WHERE v.ID_Centro = @centro AND ISNULL(v.TipoRuta, 'Ruta') <> 'Retira'
                   AND ( v.Estado IN ('Pendiente', 'Iniciado')
                         OR (v.Estado = 'Finalizado' AND v.EstadoDespacho <> 'Finalizado')
                         OR (v.EstadoDespacho = 'Finalizado' AND CAST(v.FechaDespachoFin AS DATE) >= CAST(DATEADD(DAY, -1, GETDATE()) AS DATE)) )`;
@@ -87,7 +87,7 @@ router.get('/plan-despachos', requireReportes, async (req, res) => {
                        ISNULL(orp.PesoEstimado, 0) AS PesoEstimado, c.Nombre AS CarrilNombre
                 FROM OrderRoutePlan orp
                 LEFT JOIN Carril c ON c.ID_Carril = orp.ID_Carril
-                WHERE orp.ID_Centro = @centro
+                WHERE orp.ID_Centro = @centro AND ISNULL(orp.TipoRuta, 'Ruta') <> 'Retira'
                   AND ( orp.Estado IN ('Pendiente', 'Iniciado')
                         OR (orp.Estado = 'Finalizado' AND orp.EstadoDespacho <> 'Finalizado')
                         OR (orp.EstadoDespacho = 'Finalizado' AND CAST(orp.FechaDespachoFin AS DATE) >= CAST(DATEADD(DAY, -1, GETDATE()) AS DATE)) )
@@ -337,7 +337,7 @@ router.get('/plan-despachos/detalle', requireReportes, async (req, res) => {
                        opm.NoDespachada, opm.ClienteTR
                 FROM OrderPickingManagement opm
                 INNER JOIN OrderRoutePlan orp ON orp.ID_RoutePlan = opm.ID_RoutePlan
-                WHERE orp.ID_Centro = @centro
+                WHERE orp.ID_Centro = @centro AND ISNULL(orp.TipoRuta, 'Ruta') <> 'Retira'
                   AND opm.NoDespachada = 0   -- No Despachada: no se muestran
                   AND ( orp.Estado IN ('Pendiente', 'Iniciado')
                         OR orp.EstadoDespacho = 'Listo para Carga'
@@ -445,13 +445,13 @@ router.get('/plan-despachos/buscar', requireReportes, async (req, res) => {
                 SELECT orp.RouteNumber AS Cuadro, orp.RouteName AS Ruta, orp.Estado AS EstadoPicking,
                        orp.EstadoDespacho, orp.FechaDespachoFin AS FechaDespacho,
                        CAST(NULL AS NVARCHAR(50)) AS OV, 'cuadro' AS Tipo
-                FROM OrderRoutePlan orp WHERE orp.ID_Centro = @centro AND orp.RouteNumber = @qi
+                FROM OrderRoutePlan orp WHERE orp.ID_Centro = @centro AND orp.RouteNumber = @qi AND ISNULL(orp.TipoRuta, 'Ruta') <> 'Retira'
                 UNION
                 SELECT orp.RouteNumber, orp.RouteName, orp.Estado, orp.EstadoDespacho, orp.FechaDespachoFin,
                        opm.OV_Number, 'ov'
                 FROM OrderPickingManagement opm
                 INNER JOIN OrderRoutePlan orp ON orp.ID_RoutePlan = opm.ID_RoutePlan
-                WHERE orp.ID_Centro = @centro AND LTRIM(RTRIM(opm.OV_Number)) = @q
+                WHERE orp.ID_Centro = @centro AND LTRIM(RTRIM(opm.OV_Number)) = @q AND ISNULL(orp.TipoRuta, 'Ruta') <> 'Retira'
                 UNION
                 SELECT orp.RouteNumber, orp.RouteName, orp.Estado, orp.EstadoDespacho, orp.FechaDespachoFin,
                        LTRIM(RTRIM(d.U_No_OV)), 'ov'
@@ -514,7 +514,7 @@ router.get('/plan-despachos/buscar-cliente', requireReportes, async (req, res) =
                    ISNULL(NULLIF(opm.ClienteTR, ''), opm.ClienteNombre) AS Cliente
             FROM OrderPickingManagement opm
             INNER JOIN OrderRoutePlan orp ON orp.ID_RoutePlan = opm.ID_RoutePlan
-            WHERE orp.ID_Centro = @centro AND opm.NoDespachada = 0
+            WHERE orp.ID_Centro = @centro AND opm.NoDespachada = 0 AND ISNULL(orp.TipoRuta, 'Ruta') <> 'Retira'
               AND ( opm.ClienteNombre COLLATE DATABASE_DEFAULT LIKE @q COLLATE DATABASE_DEFAULT
                     OR opm.ClienteTR COLLATE DATABASE_DEFAULT LIKE @q COLLATE DATABASE_DEFAULT )
             ORDER BY Cliente, orp.RouteNumber, opm.OV_Number
@@ -565,7 +565,7 @@ router.get('/plan-despachos/export', requireReportes, async (req, res) => {
             FROM OrderRoutePlan orp
             LEFT JOIN av ON av.RouteNumber = orp.RouteNumber
             LEFT JOIN docs ON docs.RouteNumber = orp.RouteNumber
-            WHERE orp.ID_Centro = @centro AND orp.Pais = @pais
+            WHERE orp.ID_Centro = @centro AND orp.Pais = @pais AND ISNULL(orp.TipoRuta, 'Ruta') <> 'Retira'
               AND ISNULL(orp.EstadoDespacho,'') <> 'Finalizado'
             ORDER BY CASE WHEN orp.FechaPlanDespacho IS NULL THEN 1 ELSE 0 END,
                      orp.FechaPlanDespacho, ISNULL(orp.Prioridad, 999999), orp.RouteNumber

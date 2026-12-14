@@ -123,7 +123,7 @@ async function estadosDocumentos(pool, centro, docs) {
                MAX(CASE WHEN orp.EstadoDespacho='Finalizado' THEN orp.RouteNumber END) cuadroFin,
                MAX(orp.RouteNumber) cuadroAny
         FROM OrderPickingManagement opm JOIN OrderRoutePlan orp ON orp.ID_RoutePlan = opm.ID_RoutePlan
-        WHERE orp.ID_Centro = @c AND LTRIM(RTRIM(opm.OV_Number)) IN (${inP}) AND ISNULL(opm.NoDespachada, 0) = 0
+        WHERE orp.ID_Centro = @c AND LTRIM(RTRIM(opm.OV_Number)) IN (${inP}) AND ISNULL(opm.NoDespachada, 0) = 0 AND ISNULL(orp.TipoRuta, 'Ruta') <> 'Retira'
         GROUP BY LTRIM(RTRIM(opm.OV_Number))`);
     a.recordset.forEach(x => merge(String(x.ov).trim(), x.rk, x.desp, x.cuadroFin, x.cuadroAny));
     // Fase 1: solo el app (sin cuadros de SAP en vivo). Un doc en un cuadro solo de SAP (p. ej. CEDI Z5) se verá como Pendiente.
@@ -164,7 +164,7 @@ async function leerCola(pool, idCentro, { hasta, sinFecha = true } = {}) {
         FROM OrderRoutePlan p
         LEFT JOIN OrderPickingManagement m ON m.ID_RoutePlan = p.ID_RoutePlan
         LEFT JOIN OrderPickingTask t ON t.ID_OrderPicking = m.ID_OrderPicking
-        WHERE p.ID_Centro = @c AND p.Estado IN ('Pendiente', 'Iniciado') ${filtroFecha}
+        WHERE p.ID_Centro = @c AND p.Estado IN ('Pendiente', 'Iniciado') AND ISNULL(p.TipoRuta, 'Ruta') <> 'Retira' ${filtroFecha}
         GROUP BY p.RouteNumber, p.RouteName, p.FechaPlanDespacho, p.Prioridad, p.Comprometida, p.Estado, p.EstadoDespacho
         ORDER BY CASE WHEN p.Prioridad IS NULL THEN 1 ELSE 0 END, p.Prioridad, p.RouteNumber`);
     return q.recordset.map(c => ({
@@ -271,7 +271,7 @@ router.get('/documentos/:doc', requireCentro, conBacklog, async (req, res) => {
                    CAST(ISNULL(m.NoDespachada,0) AS bit) AS NoDespachada, CONVERT(varchar(10), p.FechaPlanDespacho, 23) AS Fecha, p.Prioridad,
                    CAST(SUM(t.Cantidad*ISNULL(t.UnitWeight,0)) AS int) AS Kg, CAST(SUM(t.CantidadPendiente*ISNULL(t.UnitWeight,0)) AS int) AS KgPorPickear
             FROM OrderPickingManagement m JOIN OrderRoutePlan p ON p.ID_RoutePlan = m.ID_RoutePlan LEFT JOIN OrderPickingTask t ON t.ID_OrderPicking = m.ID_OrderPicking
-            WHERE LTRIM(RTRIM(m.OV_Number)) = @s AND p.ID_Centro = @c AND (@tipo IS NULL OR m.DocType = @tipo)
+            WHERE LTRIM(RTRIM(m.OV_Number)) = @s AND p.ID_Centro = @c AND (@tipo IS NULL OR m.DocType = @tipo) AND ISNULL(p.TipoRuta, 'Ruta') <> 'Retira'
             GROUP BY p.RouteNumber, p.RouteName, p.Estado, p.EstadoDespacho, m.DocType, m.ClienteNombre, m.NoDespachada, p.FechaPlanDespacho, p.Prioridad
             ORDER BY p.RouteNumber DESC;
             SELECT ID_Escalamiento, CONVERT(varchar(10), FechaRequerida, 23) AS FechaRequerida, CreadoPor, CONVERT(varchar(16), FechaCreacion, 120) AS Creado
@@ -300,7 +300,7 @@ router.get('/ritmo', requireCentro, completo, async (req, res) => {
             FROM OrderRoutePlan p
             JOIN OrderPickingManagement m ON m.ID_RoutePlan = p.ID_RoutePlan
             JOIN OrderPickingTask t ON t.ID_OrderPicking = m.ID_OrderPicking
-            WHERE p.ID_Centro = @c AND p.Estado = 'Finalizado' AND p.FechaFin >= DATEADD(day, -@dias, CAST(GETDATE() AS date))
+            WHERE p.ID_Centro = @c AND p.Estado = 'Finalizado' AND p.FechaFin >= DATEADD(day, -@dias, CAST(GETDATE() AS date)) AND ISNULL(p.TipoRuta, 'Ruta') <> 'Retira'
             GROUP BY CONVERT(varchar(10), p.FechaFin, 23)
             ORDER BY Fecha`);
         res.json({ centro: req.centro.id, dias: r.recordset });
@@ -454,7 +454,7 @@ async function validarPlan(pool, centro, body) {
                 FROM PlanBacklogSnapshot WHERE ID_Centro = @c AND Documento IN (${in1});
                 SELECT LTRIM(RTRIM(m.OV_Number)) AS Documento, p.RouteNumber, p.Estado
                 FROM OrderPickingManagement m JOIN OrderRoutePlan p ON p.ID_RoutePlan = m.ID_RoutePlan
-                WHERE p.ID_Centro = @c AND p.Estado IN ('Pendiente','Iniciado') AND ISNULL(m.NoDespachada,0) = 0 AND LTRIM(RTRIM(m.OV_Number)) IN (${in1})`);
+                WHERE p.ID_Centro = @c AND p.Estado IN ('Pendiente','Iniciado') AND ISNULL(m.NoDespachada,0) = 0 AND ISNULL(p.TipoRuta, 'Ruta') <> 'Retira' AND LTRIM(RTRIM(m.OV_Number)) IN (${in1})`);
             s.recordsets[0].forEach(d => { info[d.Documento] = { ...d, Flujo: flujoDeFila(d, centro.codigo), origen: 'backlog' }; });
             const vivos = {};
             s.recordsets[1].forEach(v => { (vivos[v.Documento] = vivos[v.Documento] || []).push(v); });

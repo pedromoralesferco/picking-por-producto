@@ -1113,6 +1113,10 @@ router.get('/despacho/cuadro-ruta/:routeNumber', async (req, res) => {
             ? `LEFT JOIN [server-sql].[${db}].[dbo].[@REQ_ENTREGA] REQ WITH (NOLOCK)
                     ON CLI.U_ReqEntrega = REQ.Code COLLATE DATABASE_DEFAULT`
             : '';
+        // México: parte de las OV del cuadro vienen como "FF-<OV>"; se quita el prefijo para el cruce.
+        const ovCuadro = pais === 'MX'
+            ? `CASE WHEN T1.U_No_OV LIKE 'FF-%' THEN SUBSTRING(T1.U_No_OV, 4, 50) ELSE T1.U_No_OV END`
+            : `T1.U_No_OV`;
         const reqSelect = pais === 'GT'
             ? `ISNULL(REQ.U_U_Descripcion, '') AS TextoLargo,`
             : `'' AS TextoLargo,`;
@@ -1143,7 +1147,7 @@ router.get('/despacho/cuadro-ruta/:routeNumber', async (req, res) => {
                 LEFT JOIN [server-sql].[${db}].[dbo].OCRD PRV WITH (NOLOCK)
                     ON T0.U_CardCode = PRV.CardCode
                 LEFT JOIN [server-sql].[${db}].[dbo].ORDR ODR WITH (NOLOCK)
-                    ON T1.U_No_OV = CAST(ODR.DocNum AS NVARCHAR) COLLATE DATABASE_DEFAULT
+                    ON ${ovCuadro} = CAST(ODR.DocNum AS NVARCHAR) COLLATE DATABASE_DEFAULT
                 LEFT JOIN [server-sql].[${db}].[dbo].OCRD CLI WITH (NOLOCK)
                     ON ODR.CardCode = CLI.CardCode
                 ${reqJoin}

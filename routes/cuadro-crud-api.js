@@ -250,7 +250,7 @@ async function editarCuadro(pool, rn, opciones, autor) {
         if (quitar.length) {
             if (destino === 'nuevo') {
                 modoQuitar = 'mover';
-                const prov = await pool.request().query(`SELECT ISNULL(MIN(RouteNumber),0) - 1 AS Prov FROM dbo.OrderRoutePlan WHERE RouteNumber < 0`);
+                const prov = await pool.request().query(`SELECT ISNULL(MIN(RouteNumber),0) - 1 AS Prov FROM dbo.OrderRoutePlan WHERE RouteNumber < 0 AND ISNULL(TipoRuta, 'Ruta') <> 'Retira'`);
                 destinoRn = prov.recordset[0].Prov; // negativo provisional
                 // Nombre del complemento = nombre de la ruta original + " - COMP"
                 // (ej. "27 OCT SAC" -> "27 OCT SAC - COMP"). Tope 73 chars para no
@@ -460,7 +460,7 @@ async function duplicarCuadro(pool, rn, autor) {
     await tx.begin();
     let prov, nuevoRP, docs = 0, lineas = 0;
     try {
-        const p = await new sql.Request(tx).query(`SELECT ISNULL(MIN(RouteNumber),0) - 1 AS Prov FROM dbo.OrderRoutePlan WITH (UPDLOCK, HOLDLOCK) WHERE RouteNumber < 0`);
+        const p = await new sql.Request(tx).query(`SELECT ISNULL(MIN(RouteNumber),0) - 1 AS Prov FROM dbo.OrderRoutePlan WITH (UPDLOCK, HOLDLOCK) WHERE RouteNumber < 0 AND ISNULL(TipoRuta, 'Ruta') <> 'Retira'`);
         prov = p.recordset[0].Prov;
         const ins = await new sql.Request(tx)
             .input('rn', sql.Int, prov)

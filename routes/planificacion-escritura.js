@@ -107,7 +107,7 @@ module.exports = function montar(router, h) {
             const q = await r.query(`
                 SELECT Documento, Tipo FROM PlanBacklogSnapshot WHERE ID_Centro = @c AND Documento IN (${inP});
                 SELECT DISTINCT LTRIM(RTRIM(m.OV_Number)) AS Documento, m.DocType AS Tipo FROM OrderPickingManagement m JOIN OrderRoutePlan p ON p.ID_RoutePlan = m.ID_RoutePlan
-                WHERE p.ID_Centro = @c AND LTRIM(RTRIM(m.OV_Number)) IN (${inP})`);
+                WHERE p.ID_Centro = @c AND ISNULL(p.TipoRuta, 'Ruta') <> 'Retira' AND LTRIM(RTRIM(m.OV_Number)) IN (${inP})`);
             q.recordsets[1].forEach(x => { out[x.Documento] = x.Tipo; });
             q.recordsets[0].forEach(x => { out[x.Documento] = x.Tipo; });
         }
