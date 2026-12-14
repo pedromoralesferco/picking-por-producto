@@ -192,6 +192,7 @@ router.get('/rutas', async (req, res) => {
             ) opm ON opm.ID_RoutePlan = orp.ID_RoutePlan
             WHERE (orp.Estado IN ('Pendiente', 'Iniciado')
                OR (orp.Estado = 'Finalizado' AND orp.FechaFin > DATEADD(MINUTE, -30, GETDATE())))
+              AND ISNULL(orp.TipoRuta, 'Ruta') <> 'Retira'   -- cliente retira va en su propia sección (/api/retira)
                ${centroFilter}
             ORDER BY
                 CASE orp.Estado
@@ -332,8 +333,9 @@ router.get('/pickers-activos', async (req, res) => {
             SELECT
                 o.ID_Operario,
                 o.Nombre AS OperarioNombre,
-                SUM(CASE WHEN t.Estado <> 'Finalizado' THEN 1 ELSE 0 END) AS TareasPendientes,
-                COUNT(DISTINCT CASE WHEN t.Estado <> 'Finalizado' THEN orp.ID_RoutePlan END) AS RutasActivas,
+                SUM(CASE WHEN t.Estado NOT IN ('Finalizado', 'Quitado') AND ISNULL(orp.TipoRuta, 'Ruta') <> 'Retira' THEN 1 ELSE 0 END) AS TareasPendientes,
+                COUNT(DISTINCT CASE WHEN t.Estado NOT IN ('Finalizado', 'Quitado') AND ISNULL(orp.TipoRuta, 'Ruta') <> 'Retira' THEN orp.ID_RoutePlan END) AS RutasActivas,
+                COUNT(DISTINCT CASE WHEN t.Estado NOT IN ('Finalizado', 'Quitado') AND orp.TipoRuta = 'Retira' THEN opm.ID_OrderPicking END) AS PedidosRetira,
                 MAX(t.UltimaActualizacion) AS UltimaTransaccion
             FROM OrderPickingTask t
             INNER JOIN OrderPickingManagement opm ON opm.ID_OrderPicking = t.ID_OrderPicking
@@ -341,7 +343,7 @@ router.get('/pickers-activos', async (req, res) => {
             INNER JOIN Operario o ON o.ID_Operario = t.ID_Operario
             WHERE t.ID_Operario IS NOT NULL AND orp.Estado = 'Iniciado' AND opm.NoDespachada = 0${centroFilter}
             GROUP BY o.ID_Operario, o.Nombre
-            HAVING SUM(CASE WHEN t.Estado <> 'Finalizado' THEN 1 ELSE 0 END) > 0
+            HAVING SUM(CASE WHEN t.Estado NOT IN ('Finalizado', 'Quitado') THEN 1 ELSE 0 END) > 0
             ORDER BY MAX(t.UltimaActualizacion) ASC
         `);
         res.json(result.recordset);
@@ -351,10 +353,19 @@ router.get('/pickers-activos', async (req, res) => {
     }
 });
 
+// La ruta oculta de cliente retira (TipoRuta 'Retira') no se maneja con los botones de
+// ruta: no tiene cuadro en SAP (re-importar borraría sus pedidos) y la cierra el ciclo.
+async function esRutaRetira(pool, idRoutePlan) {
+    const r = await pool.request().input('id', sql.Int, idRoutePlan)
+        .query(`SELECT 1 AS x FROM OrderRoutePlan WHERE ID_RoutePlan = @id AND TipoRuta = 'Retira'`);
+    return r.recordset.length > 0;
+}
+
 // POST /api/order/rutas/:id/iniciar — Start a route (with optional carril)
 router.post('/rutas/:id/iniciar', async (req, res) => {
     try {
         const pool = getPool();
+        if (await esRutaRetira(pool, parseInt(req.params.id))) return res.status(400).json({ error: 'La ruta de cliente retira no se inicia a mano.' });
         const { idCarril } = req.body || {};
         const request = pool.request()
             .input('idRoutePlan', sql.Int, parseInt(req.params.id));
@@ -382,6 +393,7 @@ router.post('/rutas/:id/finalizar', async (req, res) => {
     try {
         const pool = getPool();
         const id = parseInt(req.params.id);
+        if (await esRutaRetira(pool, id)) return res.status(400).json({ error: 'La ruta de cliente retira no se finaliza a mano.' });
 
         // Close all tasks
         await pool.request()
@@ -423,6 +435,7 @@ router.post('/rutas/:id/finalizar', async (req, res) => {
 router.post('/rutas/:id/reimportar', async (req, res) => {
     try {
         const pool = getPool();
+        if (await esRutaRetira(pool, parseInt(req.params.id))) return res.status(400).json({ error: 'La ruta de cliente retira no tiene cuadro que re-importar.' });
         const result = await pool.request()
             .input('idRoutePlan', sql.Int, parseInt(req.params.id))
             .query('EXEC dbo.SP_ReimportOrderRouteLines @ID_RoutePlan = @idRoutePlan');
@@ -569,7 +582,7 @@ router.post('/pedidos/cerrar', async (req, res) => {
             .query(`
                 UPDATE OrderPickingTask
                 SET CantidadPendiente = 0, UltimaActualizacion = GETDATE()
-                WHERE ID_OrderPicking = @idOrderPicking AND Estado <> 'Finalizado'
+                WHERE ID_OrderPicking = @idOrderPicking AND Estado NOT IN ('Finalizado', 'Quitado')
             `);
 
         // Close the pedido
@@ -578,7 +591,7 @@ router.post('/pedidos/cerrar', async (req, res) => {
             .query(`
                 UPDATE OrderPickingManagement
                 SET Estado = 'Finalizado', FechaFin = GETDATE()
-                WHERE ID_OrderPicking = @idOrderPicking AND Estado <> 'Finalizado'
+                WHERE ID_OrderPicking = @idOrderPicking AND Estado NOT IN ('Finalizado', 'Quitado')
             `);
 
         res.json({ ok: true });
@@ -616,6 +629,7 @@ router.get('/pickers/:id/tareas', async (req, res) => {
                 LEFT JOIN Operario o ON o.ID_Operario = t.ID_Operario
                 WHERE t.ID_OrderPicking IN (${ids.join(',')})
                   AND t.ID_Operario = @operarioId
+                  AND t.Estado <> 'Quitado'
                 ORDER BY
                     t.ID_OrderPicking,
                     CASE t.Estado WHEN 'Finalizado' THEN 1 ELSE 0 END,
@@ -650,7 +664,7 @@ router.get('/pedidos/:id/tareas', async (req, res) => {
                 FROM OrderPickingTask t
                 LEFT JOIN Operario o ON o.ID_Operario = t.ID_Operario
                 WHERE t.ID_OrderPicking = @idOrderPicking
-                  ${operarioId ? 'AND t.ID_Operario = @operarioId' : ''}
+                  ${operarioId ? "AND t.ID_Operario = @operarioId AND t.Estado <> 'Quitado'" : ''}
                 ORDER BY
                     CASE t.Estado WHEN 'Finalizado' THEN 1 ELSE 0 END,
                     t.InternIdProduct
@@ -704,6 +718,7 @@ router.get('/priorizacion/rutas', async (req, res) => {
             WHERE orp.Estado IN ('Iniciado', 'Pendiente')
               AND (orp.Estado = 'Iniciado' OR orp.FechaPlanificacion >= DATEADD(DAY, -3, CAST(GETDATE() AS DATE)))
               AND orp.ID_Centro <> ${CENTRO_ESCUINTLA}  -- Escuintla prioriza inline en gestión
+              AND ISNULL(orp.TipoRuta, 'Ruta') <> 'Retira'
               ${centroFilter}
             ORDER BY
                 CASE orp.Estado WHEN 'Iniciado' THEN 0 ELSE 1 END,
@@ -824,6 +839,7 @@ router.get('/despacho/rutas', async (req, res) => {
                   (orp.Estado IN ('Iniciado', 'Finalizado') AND orp.EstadoDespacho IN ('Pendiente', 'Listo para Carga'))
                   OR (orp.EstadoDespacho = 'Finalizado' AND orp.FechaDespachoFin > DATEADD(MINUTE, -2, GETDATE()))
               )
+              AND ISNULL(orp.TipoRuta, 'Ruta') <> 'Retira'
               ${centroFilter}
             ORDER BY c.Nombre, orp.RouteNumber
         `);
@@ -1360,7 +1376,7 @@ router.post('/admin/limpiar-rutas-finalizadas', requireAdmin, async (req, res) =
             FROM OrderPickingTask opt
             INNER JOIN OrderPickingManagement opm ON opm.ID_OrderPicking = opt.ID_OrderPicking
             INNER JOIN OrderRoutePlan orp ON orp.ID_RoutePlan = opm.ID_RoutePlan
-            WHERE orp.Estado = 'Finalizado' AND opt.Estado <> 'Finalizado'
+            WHERE orp.Estado = 'Finalizado' AND opt.Estado NOT IN ('Finalizado', 'Quitado')
         `);
 
         const mgmtResult = await pool.request().query(`
@@ -1368,7 +1384,7 @@ router.post('/admin/limpiar-rutas-finalizadas', requireAdmin, async (req, res) =
             SET opm.Estado = 'Finalizado', opm.FechaFin = GETDATE()
             FROM OrderPickingManagement opm
             INNER JOIN OrderRoutePlan orp ON orp.ID_RoutePlan = opm.ID_RoutePlan
-            WHERE orp.Estado = 'Finalizado' AND opm.Estado <> 'Finalizado'
+            WHERE orp.Estado = 'Finalizado' AND opm.Estado NOT IN ('Finalizado', 'Quitado')
         `);
 
         res.json({
@@ -1412,6 +1428,9 @@ router.get('/pickers/:id/pedidos', async (req, res) => {
                         GROUP BY t.InternIdProduct) x) AS PesoTotal,
                     opm.Estado,
                     opm.FechaAsignacion,
+                    ISNULL(orp.TipoRuta, 'Ruta') AS TipoRuta,
+                    opm.ClienteNombre,
+                    opm.FechaInicio AS FechaEntrada,
                     c.Nombre AS CarrilNombre,
                     -- OV repartida entre varios pickers (para avisar en el picker)
                     (SELECT COUNT(DISTINCT t.ID_Operario) FROM OrderPickingTask t
@@ -1426,8 +1445,13 @@ router.get('/pickers/:id/pedidos', async (req, res) => {
                   AND EXISTS (SELECT 1 FROM OrderPickingTask t
                               WHERE t.ID_OrderPicking = opm.ID_OrderPicking
                                 AND t.ID_Operario = @operarioId
+                                AND t.Estado <> 'Quitado'
                                 AND ISNULL(t.CantidadPendiente, 0) > 0)
-                ORDER BY opm.FechaAsignacion DESC, opm.OV_Number
+                  AND opm.Estado <> 'Quitado'
+                -- Cliente retira primero (el cliente está esperando), el más antiguo arriba
+                ORDER BY CASE WHEN orp.TipoRuta = 'Retira' THEN 0 ELSE 1 END,
+                         CASE WHEN orp.TipoRuta = 'Retira' THEN opm.FechaInicio END,
+                         opm.FechaAsignacion DESC, opm.OV_Number
             `);
         res.json(result.recordset);
     } catch (err) {
@@ -1448,7 +1472,7 @@ router.get('/pickers/:id/resumen', async (req, res) => {
                            MAX(ISNULL(t.CantidadPendiente, 0)) AS Pend
                     FROM OrderPickingTask t
                     INNER JOIN OrderRoutePlan orp2 ON orp2.RouteNumber = t.RouteNumber AND orp2.Pais = t.Pais
-                    WHERE t.ID_Operario = @operarioId AND orp2.Estado = 'Iniciado'
+                    WHERE t.ID_Operario = @operarioId AND orp2.Estado = 'Iniciado' AND t.Estado <> 'Quitado'
                     GROUP BY t.ID_OrderPicking, t.InternIdProduct
                 )
                 SELECT
@@ -1462,7 +1486,7 @@ router.get('/pickers/:id/resumen', async (req, res) => {
                                MAX(ISNULL(t3.CantidadPendiente,0)) * MAX(ISNULL(t3.UnitWeight,0)) AS Peso
                         FROM OrderPickingTask t3
                         INNER JOIN OrderRoutePlan orp3 ON orp3.RouteNumber = t3.RouteNumber AND orp3.Pais = t3.Pais
-                        WHERE t3.ID_Operario = @operarioId AND orp3.Estado = 'Iniciado'
+                        WHERE t3.ID_Operario = @operarioId AND orp3.Estado = 'Iniciado' AND t3.Estado <> 'Quitado'
                         GROUP BY t3.ID_OrderPicking, t3.InternIdProduct) x) AS PesoPendiente
             `);
         res.json(result.recordset[0]);

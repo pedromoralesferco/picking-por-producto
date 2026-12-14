@@ -17,6 +17,7 @@ let timerInterval = null;
 async function init() {
     await detectMode();
     await loadRutas();
+    if (typeof cargarRetira === 'function') await cargarRetira();   // cliente retira (solo centros con CentroClienteRetira)
     refreshInterval = setInterval(refreshData, 30000);
     timerInterval = setInterval(updateTimers, 1000);
 }
@@ -482,6 +483,7 @@ async function selectRutaOrder(idRoutePlan, routeNumber) {
     try {
         selectedRoutePlanId = idRoutePlan;
         selectedRuta = null;
+        if (typeof selectedRetiraId !== 'undefined' && selectedRetiraId) { selectedRetiraId = null; renderRetiraList(); }
         const [pedidosRes, resumenRes, pickersRes] = await Promise.all([
             fetch(`/api/order/rutas/${idRoutePlan}/pedidos`),
             fetch(`/api/order/rutas/${idRoutePlan}/resumen`),
@@ -503,30 +505,40 @@ async function selectRutaOrder(idRoutePlan, routeNumber) {
     }
 }
 
-function renderDetalleOrder(idRoutePlan, routeNumber, ruta, pedidos, resumen, pickers) {
-    const panel = document.getElementById('panelDetalle');
-
-    // ── Panel de pickers activos (general del CEDI) ──
+// Panel de pickers activos (general del CEDI). Si el centro tiene cliente retira, cada
+// operario muestra su carga en los dos flujos ("1 retira · 4 tareas ruta").
+function renderPickersPanel(pickers) {
     const now = Date.now();
     const minDesde = (t) => t ? Math.floor((now - new Date(t).getTime()) / 60000) : null;
     const fmtMin = (m) => m === null ? 'sin actividad' : (m < 60 ? `${m} min` : `${Math.floor(m/60)}h ${m%60}m`);
-    const pickersHtml = (pickers && pickers.length) ? `
+    if (!pickers || !pickers.length) return '';
+    return `
         <div class="pickers-panel">
             <div class="pickers-title"><i class="bi bi-people-fill"></i> Pickers activos <span class="badge-count">${pickers.length}</span></div>
             <div class="pickers-list">
                 ${pickers.map(pk => {
                     const m = minDesde(pk.UltimaTransaccion);
                     const stale = m !== null && m >= 60;
+                    const retira = pk.PedidosRetira ? `<span class="tag-cr">${pk.PedidosRetira} retira</span> ` : '';
+                    const ruta = pk.TareasPendientes
+                        ? `${pk.TareasPendientes} tarea${pk.TareasPendientes == 1 ? '' : 's'}${pk.RutasActivas ? ` · ${pk.RutasActivas} ruta${pk.RutasActivas == 1 ? '' : 's'}` : ''}`
+                        : '';
                     return `<div class="picker-chip${stale ? ' stale' : ''}">
                         <div class="pk-name"><i class="bi bi-person-fill"></i> ${pk.OperarioNombre}</div>
                         <div class="pk-meta">
-                            <span class="pk-tasks">${pk.TareasPendientes} tarea${pk.TareasPendientes == 1 ? '' : 's'}${pk.RutasActivas ? ` · ${pk.RutasActivas} ruta${pk.RutasActivas == 1 ? '' : 's'}` : ''}</span>
+                            <span class="pk-tasks">${retira}${ruta}</span>
                             <span class="pk-time${stale ? ' stale' : ''}"><i class="bi bi-clock-history"></i> ${m === null ? 'sin actividad' : 'hace ' + fmtMin(m)}</span>
                         </div>
                     </div>`;
                 }).join('')}
             </div>
-        </div>` : '';
+        </div>`;
+}
+
+function renderDetalleOrder(idRoutePlan, routeNumber, ruta, pedidos, resumen, pickers) {
+    const panel = document.getElementById('panelDetalle');
+
+    const pickersHtml = renderPickersPanel(pickers);
 
     const completados = resumen.PedidosFinalizados || 0;
     const total = resumen.TotalPedidos || 0;
@@ -1024,6 +1036,10 @@ async function assignPicker(operarioId) {
             if (idRP) {
                 const ruta = rutasCache.find(r => r.ID_RoutePlan === idRP);
                 if (ruta) await selectRutaOrder(idRP, ruta.RouteNumber);
+            } else if (typeof selectedRetiraId !== 'undefined' && selectedRetiraId) {
+                await cargarRetira();
+                await renderRetiraDetalle();
+                return;
             }
             // Re-abrir el detalle del pedido para ver los pickers por línea actualizados
             const cont = document.getElementById(`pedido-detail-${idOrderPicking}`);
@@ -1052,6 +1068,9 @@ async function assignPicker(operarioId) {
             if (idRP) {
                 const ruta = rutasCache.find(r => r.ID_RoutePlan === idRP);
                 if (ruta) await selectRutaOrder(idRP, ruta.RouteNumber);
+            } else if (typeof selectedRetiraId !== 'undefined' && selectedRetiraId) {
+                await cargarRetira();
+                await renderRetiraDetalle();
             }
         } else if (assigningProduct) {
             // Product mode: assign operario to product
@@ -1082,6 +1101,9 @@ async function assignPicker(operarioId) {
 
 async function refreshData() {
     await loadRutas();
+    if (typeof refrescarRetira === 'function') {
+        try { await refrescarRetira(); } catch (e) { console.error('Error refrescando cliente retira:', e); }
+    }
 
     if (pickingMode === 'order' && selectedRoutePlanId) {
         // No redibujar mientras alguien escribe los bultos de una etiqueta (perdería el foco)

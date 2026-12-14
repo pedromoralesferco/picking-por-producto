@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sala de espera</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+<style>
+  /* Pantalla de TV por centro: /sala-espera?centro=<ID_Centro>. Pública y de solo lectura. */
+  :root { --gold:#d4a826; --dark:#222; --muted:#6b7280; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; background:#f3f4f6; height:100vh; display:flex; flex-direction:column; overflow:hidden; }
+  .header { background:var(--dark); color:#fff; border-bottom:4px solid var(--gold); padding:14px 24px; display:flex; justify-content:space-between; align-items:center; }
+  .header .t { font-size:26px; font-weight:800; } .header .s { font-size:15px; opacity:.8; }
+  .pills { display:flex; gap:10px; }
+  .pill { padding:6px 14px; border-radius:999px; font-weight:700; font-size:14px; background:#333; }
+  .pill.p { color:#ffd866; } .pill.l { color:#7ee2a8; } .pill.d { color:#9cc9ff; }
+  main { flex:1; display:grid; grid-template-columns:1fr 1fr 1fr; gap:18px; padding:18px 24px; min-height:0; }
+  .col { display:flex; flex-direction:column; min-height:0; }
+  .col h2 { font-size:22px; margin-bottom:12px; display:flex; gap:8px; align-items:center; }
+  .col .lista { overflow:hidden; flex:1; }
+  .col.proceso h2 { color:#b8941f; } .col.listo h2 { color:#2e7d32; } .col.desp h2 { color:#1565c0; }
+  .card { background:#fff; border-radius:14px; padding:14px 16px; margin-bottom:12px; box-shadow:0 1px 4px rgba(0,0,0,.06); border-left:6px solid var(--gold); }
+  .col.listo .card { border-left-color:#2e7d32; box-shadow:0 0 0 3px rgba(46,125,50,.25); }
+  .col.desp .card { border-left-color:#1565c0; opacity:.85; }
+  .ov { font-size:26px; font-weight:800; letter-spacing:.02em; }
+  .cli { font-size:16px; color:#374151; margin-top:2px; }
+  .prog { background:#eceff3; border-radius:999px; height:14px; margin-top:10px; overflow:hidden; }
+  .prog > div { height:100%; background:linear-gradient(90deg,var(--gold),#ffd866); }
+  .lbl { display:flex; justify-content:space-between; color:var(--muted); font-size:13px; margin-top:4px; }
+  .aviso { font-size:15px; color:#2e7d32; font-weight:700; margin-top:6px; }
+  .vacio { color:var(--muted); font-size:16px; padding:8px 2px; }
+  .mas { color:var(--muted); font-size:15px; text-align:center; }
+  .footer { background:var(--dark); color:#fff; border-top:3px solid var(--gold); padding:10px 24px; display:flex; justify-content:space-between; font-size:15px; }
+  .clock { font-weight:800; font-variant-numeric:tabular-nums; }
+  .error { margin:auto; font-size:20px; color:#c62828; text-align:center; padding:2rem; }
+  .offline { color:#ffb4b4; font-size:13px; margin-left:12px; }
+</style>
+</head>
+<body>
+<div class="header">
+  <div><div class="t">FERCO · Entregas en mostrador</div><div class="s" id="centro">&nbsp;</div></div>
+  <div class="pills"><span class="pill p">● En preparación</span><span class="pill l">● Listo para entrega</span><span class="pill d">● Entregado</span></div>
+</div>
+<main id="main">
+  <section class="col proceso"><h2><i class="bi bi-gear-wide-connected"></i> En preparación</h2><div class="lista" id="colProceso"></div></section>
+  <section class="col listo"><h2><i class="bi bi-bell-fill"></i> Listo para entrega</h2><div class="lista" id="colListo"></div></section>
+  <section class="col desp"><h2><i class="bi bi-truck"></i> Entregado (última hora)</h2><div class="lista" id="colDesp"></div></section>
+</main>
+<div class="footer"><div>Gracias por su espera. Su número de pedido aparece en pantalla.<span class="offline" id="offline"></span></div><div class="clock" id="clock"></div></div>
+<script>
+  const MAX_POR_COLUMNA = 8;
+  const centro = parseInt(new URLSearchParams(location.search).get('centro'), 10);
+  const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  function columna(id, filas, tarjeta, vacio) {
+    const el = document.getElementById(id);
+    if (!filas.length) { el.innerHTML = `<div class="vacio">${vacio}</div>`; return; }
+    const extra = filas.length > MAX_POR_COLUMNA ? `<div class="mas">y ${filas.length - MAX_POR_COLUMNA} más</div>` : '';
+    el.innerHTML = filas.slice(0, MAX_POR_COLUMNA).map(tarjeta).join('') + extra;
+  }
+
+  async function cargar() {
+    if (!Number.isInteger(centro)) {
+      document.getElementById('main').innerHTML = '<div class="error">Falta el centro en la dirección: /sala-espera?centro=…</div>';
+      return;
+    }
+    try {
+      const res = await fetch(`/api/retira/sala/${centro}`, { cache: 'no-store' });
+      const d = await res.json();
+      if (!res.ok) { document.getElementById('main').innerHTML = `<div class="error">${esc(d.error || 'No disponible')}</div>`; return; }
+      document.getElementById('centro').textContent = d.centro;
+      document.title = 'Sala de espera — ' + d.centro;
+      document.getElementById('offline').textContent = '';
+      columna('colProceso', d.enPreparacion, p => `
+        <div class="card"><div class="ov">${esc(p.ov)}</div><div class="cli">${esc(p.cliente)}</div>
+          <div class="prog"><div style="width:${p.avance}%"></div></div>
+          <div class="lbl"><span>${p.sinOperario ? 'En espera de operario' : 'Avance'}</span><span>${p.avance}%</span></div></div>`,
+        'Sin pedidos en preparación');
+      columna('colListo', d.listos, p => `
+        <div class="card"><div class="ov">${esc(p.ov)}</div><div class="cli">${esc(p.cliente)}</div>
+          <div class="aviso"><i class="bi bi-arrow-right-circle-fill"></i> Pase a ventanilla de despacho</div></div>`,
+        'Sin pedidos listos');
+      columna('colDesp', d.entregados, p => `
+        <div class="card"><div class="ov">${esc(p.ov)}</div><div class="cli">${esc(p.cliente)}</div></div>`,
+        '—');
+    } catch (e) {
+      document.getElementById('offline').textContent = '· sin conexión, reintentando';
+    }
+  }
+
+  function reloj() { document.getElementById('clock').textContent = new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
+  reloj(); setInterval(reloj, 1000);
+  cargar(); setInterval(cargar, 15000);
+</script>
+</body>
+</html>

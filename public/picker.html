@@ -6,6 +6,8 @@
     <title>Mi Picking</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
     <style>
+        .producto-mobile.es-retira { border-left: 5px solid #e65100; }
+        .pm-retira { background: #fff3e0; color: #e65100; font-weight: 700; padding: .05rem .45rem; border-radius: 4px; margin-right: .3rem; }
         :root {
             --primary: #d4a826;
             --primary-dark: #b8941f;
@@ -385,7 +387,7 @@
                 const pedidosAll = await pedidosRes.json();
                 const resumen = await resumenRes.json();
                 // Vista de picker: mostrar solo pedidos con trabajo pendiente (ocultar finalizados)
-                const pedidos = pedidosAll.filter(p => p.Estado !== 'Finalizado');
+                const pedidos = pedidosAll.filter(p => p.Estado !== 'Finalizado' && p.Estado !== 'Quitado');
 
                 document.getElementById('kpiStrip').innerHTML = `
                     <div class="kpi-mini">
@@ -445,11 +447,19 @@
                     const estadoClass = p.Estado === 'Finalizado' ? 'finalizado'
                         : (p.Estado === 'En Proceso' ? 'en-proceso' : 'asignado');
 
+                    // Cliente retira (México): va primero (lo ordena el servidor), con etiqueta
+                    // naranja y el tiempo que lleva esperando el cliente.
+                    const esRetira = p.TipoRuta === 'Retira';
+                    const minEspera = esRetira && p.FechaEntrada ? Math.max(0, Math.floor((Date.now() - new Date(p.FechaEntrada).getTime()) / 60000)) : 0;
+                    const cabecera = esRetira
+                        ? `<div class="pm-route"><span class="pm-retira"><i class="bi bi-person-walking"></i> Cliente retira</span> esperando ${minEspera < 60 ? minEspera + ' min' : Math.floor(minEspera / 60) + 'h ' + String(minEspera % 60).padStart(2, '0') + 'm'}</div>
+                           ${p.ClienteNombre ? `<div class="pm-meta" style="font-weight:600">${p.ClienteNombre.replace(/</g, '&lt;')}</div>` : ''}`
+                        : `<div class="pm-route">${p.RouteName || ''} — Ruta #${p.RouteNumber}</div>`;
                     return `
-                        <div class="producto-mobile">
+                        <div class="producto-mobile${esRetira ? ' es-retira' : ''}">
                             <div class="producto-mobile-header" onclick="togglePedidoTareas(this)">
                                 <div style="flex:1">
-                                    <div class="pm-route">${p.RouteName || ''} — Ruta #${p.RouteNumber}</div>
+                                    ${cabecera}
                                     <div class="pm-doc">${p.OV_Number} (${p.DocType})
                                         <span class="estado-pill ${estadoClass}">${p.Estado}</span>
                                     </div>

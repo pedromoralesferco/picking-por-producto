@@ -20,6 +20,18 @@
 
     <div class="app-layout">
         <div class="panel-rutas">
+            <!-- Cliente retira (México): solo se muestra si el centro lo tiene (js/retira.js) -->
+            <div class="zona zona-cr" id="zonaRetira" style="display:none">
+                <div class="panel-header">
+                    <div class="panel-header-top" style="margin-bottom:0">
+                        <h6><i class="bi bi-person-walking"></i> Cliente retira <span id="retiraCount" class="badge-count">0</span></h6>
+                        <button type="button" class="btn-liberar" onclick="abrirLiberarRetira()"><i class="bi bi-plus-lg"></i> Liberar OV</button>
+                    </div>
+                </div>
+                <div class="rutas-list" id="retiraList"></div>
+            </div>
+
+            <div class="zona zona-rutas">
             <div class="panel-header">
                 <div class="panel-header-top">
                     <h6><i class="bi bi-list-ul"></i> Rutas <span id="rutasCount" class="badge-count">0</span></h6>
@@ -33,6 +45,7 @@
                 </div>
             </div>
             <div class="rutas-list" id="rutasList"></div>
+            </div>
         </div>
 
         <div class="panel-detalle" id="panelDetalle">
@@ -73,6 +86,52 @@
         </div>
     </div>
 
+    <div id="liberarModal" class="modal-overlay" style="display:none">
+        <div class="modal-content" style="position:relative;max-width:460px">
+            <div class="modal-header">
+                <h5><i class="bi bi-plus-circle"></i> Liberar OV a cliente retira</h5>
+                <p>Agrega al tablero una OV que no entró sola (por ejemplo, con otra forma de envío).</p>
+                <button class="modal-close" onclick="cerrarLiberarRetira()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div style="display:flex;gap:.5rem">
+                    <input type="text" inputmode="numeric" class="picker-search" id="liberarDocNum" placeholder="Número de OV"
+                           style="font-size:1.1rem;font-weight:700;margin:0"
+                           onkeydown="if (event.key === 'Enter') buscarLiberarRetira()">
+                    <button type="button" class="sort-btn" style="padding:.45rem 1rem" onclick="buscarLiberarRetira()"><i class="bi bi-search"></i> Buscar</button>
+                </div>
+                <div id="liberarResultado"></div>
+                <div class="lib-nota"><i class="bi bi-info-circle"></i> Se valida que exista, esté abierta en SAP, liberada en Lisa, con pendiente por pickear, de la bodega de tu centro, que no esté ya activa en el tablero ni en un cuadro de ruta.</div>
+                <div style="display:flex;justify-content:flex-end;gap:.5rem;margin-top:1rem">
+                    <button type="button" class="sort-btn" style="padding:.45rem 1rem" onclick="cerrarLiberarRetira()">Cancelar</button>
+                    <button type="button" class="btn-iniciar" id="btnLiberarConfirmar" style="display:none" onclick="confirmarLiberarRetira()"><i class="bi bi-plus-lg"></i> Liberar al tablero</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="quitarModal" class="modal-overlay" style="display:none">
+        <div class="modal-content" style="position:relative;max-width:460px">
+            <div class="modal-header">
+                <h5 style="color:var(--danger)"><i class="bi bi-x-circle"></i> <span id="quitarTitulo">Quitar OV</span></h5>
+                <p id="quitarSub"></p>
+                <button class="modal-close" onclick="cerrarQuitarRetira()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div style="font-weight:600;font-size:.85rem;margin-bottom:.4rem">Motivo</div>
+                <div id="quitarMotivos"></div>
+                <input type="text" class="picker-search" id="quitarComentario" maxlength="150" placeholder="Comentario (opcional; obligatorio si es Otro)" style="margin-top:.4rem">
+                <div id="quitarError" style="color:var(--danger);font-size:.82rem;min-height:1rem;margin-top:.3rem"></div>
+                <div class="lib-nota"><i class="bi bi-info-circle"></i> Solo sale del tablero: no toca Lisa ni SAP. Queda registrado quién la quitó y por qué. Se puede volver a meter con "Liberar OV".</div>
+                <div style="display:flex;justify-content:flex-end;gap:.5rem;margin-top:1rem">
+                    <button type="button" class="sort-btn" style="padding:.45rem 1rem" onclick="cerrarQuitarRetira()">No</button>
+                    <button type="button" class="btn-finalizar btn-quitar" onclick="confirmarQuitarRetira()"><i class="bi bi-x-circle"></i> Quitar del tablero</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script src="/js/app.js"></script>
+    <script src="/js/retira.js"></script>
 </body>
 </html>
