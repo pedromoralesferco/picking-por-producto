@@ -250,15 +250,32 @@ function fechaSQL(f) {
     const d = m ? new Date(+m[1], +m[2] - 1, +m[3]) : new Date(f);
     return isNaN(d) ? null : d;
 }
+// ── Paso a SAP: la misma cola y la misma función del Sync que crean los complementos del HUB ──
+// La ruta se encola como CREATE con un número provisional propio (RN_LOCAL - ID_Ruta). El Sync lee sus
+// líneas de vw_ComplementoLineas, crea el cuadro y SP_RemapComplemento guarda su número en la ruta.
+const RN_LOCAL = -1000000000;
+// Encola la ruta si está finalizada, completa y aún no está en la cola. Se puede llamar de más.
+async function encolarCuadro(tx, idRuta, autor) {
+    await new sql.Request(tx).input('id', sql.Int, idRuta).input('u', sql.NVarChar(100), autor).query(`
+        INSERT INTO dbo.CuadroEdicionCola (RouteNumber, Ambito, Accion, Payload, Usuario)
+        SELECT ${RN_LOCAL} - r.ID_Ruta, 'HEADER', 'CREATE', N'{"rutaLocal":"' + r.Codigo + N'","almacen":"' + r.WhsCode + N'"}', @u
+        FROM dbo.RutaLocal r WITH (UPDLOCK, HOLDLOCK)
+        WHERE r.ID_Ruta = @id AND r.Estado = 'Finalizada' AND r.CuadroDocNum IS NULL
+          AND r.ProveedorCodigo IS NOT NULL AND r.Placa IS NOT NULL AND r.Piloto IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM dbo.CuadroEdicionCola q WHERE q.RouteNumber = ${RN_LOCAL} - r.ID_Ruta AND q.Accion = 'CREATE')`);
+}
 // Ruta de una tienda a la que el usuario tiene acceso, en Borrador (se puede editar).
 async function rutaEditable(pool, req, estados = ['Borrador']) {
     const id = parseInt(req.params.id);
     if (!id) { const e = new Error('Ruta inválida'); e.status = 400; throw e; }
     const r = await pool.request().input('id', sql.Int, id)
-        .query(`SELECT ID_Ruta, ID_Centro, WhsCode, Nombre, Estado, ProveedorCodigo, ProveedorNombre, Placa, Piloto FROM dbo.RutaLocal WHERE ID_Ruta = @id`);
+        .query(`SELECT ID_Ruta, ID_Centro, WhsCode, Nombre, Estado, ProveedorCodigo, ProveedorNombre, Placa, Piloto,
+                       (SELECT MAX(q.Error) FROM dbo.CuadroEdicionCola q WHERE q.RouteNumber = ${RN_LOCAL} - ID_Ruta AND q.Accion = 'CREATE' AND q.Estado = 'error') AS SapError
+                FROM dbo.RutaLocal WHERE ID_Ruta = @id`);
     const g = r.recordset[0];
     if (!g) { const e = new Error('Ruta no encontrada'); e.status = 404; throw e; }
     const tienda = await tiendaValidada(pool, req, g.WhsCode);
+    if (g.Estado === 'Cuadro') { const e = new Error('La ruta ya tiene cuadro en SAP: los cambios se hacen en SAP'); e.status = 409; throw e; }
     if (!estados.includes(g.Estado)) { const e = new Error('La ruta ya no se puede modificar (' + g.Estado + ')'); e.status = 409; throw e; }
     return { ...g, tienda };
 }
@@ -385,8 +402,8 @@ router.delete('/rutas/:id/pedidos/:ov', requireRutasLocales, async (req, res) =>
 });
 
 // POST /api/rutas-locales/rutas/:id/finalizar — la tienda da la ruta por terminada: sale del
-// tablero, ya no se edita y sus pedidos siguen fuera del backlog. Es la señal para la futura
-// integración a SAP (Estado = 'Finalizada', FechaFinalizacion).
+// tablero, ya no se edita y sus pedidos siguen fuera del backlog. Es la señal para SAP:
+// queda encolada (encolarCuadro) y el Sync crea el cuadro y la pasa a Estado = 'Cuadro' con CuadroDocNum.
 router.post('/rutas/:id/finalizar', requireRutasLocales, async (req, res) => {
     try {
         const pool = getPool();
@@ -394,13 +411,17 @@ router.post('/rutas/:id/finalizar', requireRutasLocales, async (req, res) => {
         const t = transporteDe(g);
         const faltan = [['proveedor', t.proveedorCodigo], ['placa', t.placa], ['nombre del piloto', t.piloto]].filter(x => !x[1]).map(x => x[0]);
         if (faltan.length) return res.status(409).json({ error: 'Para finalizar la ruta falta: ' + faltan.join(', ') });
-        const r = await pool.request().input('id', sql.Int, g.ID_Ruta).input('u', sql.NVarChar(100), usuarioDe(req))
+        const r = await enTransaccion(pool, async (tx) => {
+            const x = await new sql.Request(tx).input('id', sql.Int, g.ID_Ruta).input('u', sql.NVarChar(100), usuarioDe(req))
             .query(`UPDATE dbo.RutaLocal
                     SET Estado = 'Finalizada', FinalizadoPor = @u, FechaFinalizacion = GETDATE(), ModificadoPor = @u, FechaModificacion = GETDATE()
                     OUTPUT INSERTED.Codigo
                     WHERE ID_Ruta = @id AND Estado = 'Borrador'
                       AND ProveedorCodigo IS NOT NULL AND Placa IS NOT NULL AND Piloto IS NOT NULL
                       AND EXISTS (SELECT 1 FROM dbo.RutaLocalPedido WHERE ID_Ruta = @id AND FechaQuitado IS NULL)`);
+            if (x.recordset.length) await encolarCuadro(tx, g.ID_Ruta, usuarioDe(req));
+            return x;
+        });
         if (!r.recordset.length) return res.status(409).json({ error: 'La ruta no tiene pedidos o ya no está en armado' });
         res.json({ ok: true, codigo: r.recordset[0].Codigo });
     } catch (err) { fallo(res, err, 'POST /rutas/:id/finalizar'); }
@@ -419,11 +440,12 @@ router.get('/rutas-finalizadas', requireRutasLocales, async (req, res) => {
             WITH sel AS (
                 SELECT TOP 30 g.ID_Ruta FROM dbo.RutaLocal g
                 WHERE g.ID_Centro = @c AND g.Estado IN ('Finalizada', 'Cuadro')
-                  AND (@q IS NULL OR g.Codigo LIKE @q OR g.Nombre LIKE @q
+                  AND (@q IS NULL OR g.Codigo LIKE @q OR g.Nombre LIKE @q OR g.CuadroDocNum = @ov
                        OR (@ov IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.RutaLocalPedido x WHERE x.ID_Ruta = g.ID_Ruta AND x.FechaQuitado IS NULL AND x.OV = @ov)))
                 ORDER BY g.FechaFinalizacion DESC, g.ID_Ruta DESC)
             SELECT g.ID_Ruta, g.Codigo, g.Nombre, g.Estado, g.FechaPlan, g.FinalizadoPor, g.FechaFinalizacion,
-                   g.ProveedorCodigo, g.ProveedorNombre, g.Placa, g.Piloto,
+                   g.ProveedorCodigo, g.ProveedorNombre, g.Placa, g.Piloto, g.CuadroDocNum,
+                   (SELECT MAX(q.Error) FROM dbo.CuadroEdicionCola q WHERE q.RouteNumber = ${RN_LOCAL} - g.ID_Ruta AND q.Accion = 'CREATE' AND q.Estado = 'error') AS SapError,
                    gp.OV, gp.Orden, gp.Cliente, gp.Kg, gp.Lineas
             FROM sel JOIN dbo.RutaLocal g ON g.ID_Ruta = sel.ID_Ruta
             LEFT JOIN dbo.RutaLocalPedido gp ON gp.ID_Ruta = g.ID_Ruta AND gp.FechaQuitado IS NULL
@@ -431,7 +453,7 @@ router.get('/rutas-finalizadas', requireRutasLocales, async (req, res) => {
         const rutas = [];
         for (const f of r.recordset) {
             let g = rutas.find(x => x.id === f.ID_Ruta);
-            if (!g) { g = { id: f.ID_Ruta, codigo: f.Codigo, nombre: f.Nombre, estado: f.Estado, fechaPlan: f.FechaPlan, finalizadoPor: f.FinalizadoPor, finalizada: f.FechaFinalizacion, ...transporteDe(f), pedidos: [] }; rutas.push(g); }
+            if (!g) { g = { id: f.ID_Ruta, codigo: f.Codigo, nombre: f.Nombre, estado: f.Estado, fechaPlan: f.FechaPlan, finalizadoPor: f.FinalizadoPor, finalizada: f.FechaFinalizacion, cuadro: f.CuadroDocNum || null, sapError: f.SapError || null, ...transporteDe(f), pedidos: [] }; rutas.push(g); }
             if (f.OV) g.pedidos.push({ ov: f.OV, cliente: f.Cliente, kg: Number(f.Kg) || 0, lineas: f.Lineas });
         }
         res.json({ bodega: tienda.codigo, rutas });
@@ -517,13 +539,17 @@ router.put('/admin/proveedores/:codigo', requireAdminRL, async (req, res) => {
 });
 
 // PUT /api/rutas-locales/rutas/:id/transporte — { proveedor?, placa?, piloto? } solo cambia lo que
-// viene. También en rutas finalizadas (cambio de camión de última hora), donde no puede quedar vacío.
+// viene. Una ruta finalizada queda cerrada: solo se abre si le falta algún dato (las de antes de pedir
+// el transporte) o si SAP la rechazó (SapError), y ahí el dato no puede quedar vacío.
+// Con el cuadro ya creado en SAP (Estado = 'Cuadro') no se cambia aquí: se corrige en SAP.
 router.put('/rutas/:id/transporte', requireRutasLocales, async (req, res) => {
     try {
         const pool = getPool();
         const g = await rutaEditable(pool, req, ['Borrador', 'Finalizada']);
         const b = req.body || {};
         const t = transporteDe(g);
+        if (g.Estado === 'Finalizada' && t.proveedorCodigo && t.placa && t.piloto && !g.SapError)
+            return res.status(409).json({ error: 'La ruta ya está finalizada: su proveedor, placa y piloto no se pueden cambiar' });
         const texto = v => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
         if (b.proveedor !== undefined && texto(b.proveedor) !== (t.proveedorCodigo || '')) {
             const cod = texto(b.proveedor);
@@ -558,6 +584,8 @@ router.put('/rutas/:id/transporte', requireRutasLocales, async (req, res) => {
                     OUTPUT INSERTED.ProveedorCodigo, INSERTED.ProveedorNombre, INSERTED.Placa, INSERTED.Piloto
                     WHERE ID_Ruta = @id AND Estado = '${g.Estado}'`);
         if (!r.recordset.length) return res.status(409).json({ error: 'La ruta cambió de estado. Actualiza la pantalla.' });
+        // Una ruta finalizada antes de pedir el transporte entra a la cola al completar su último dato.
+        if (g.Estado === 'Finalizada') await enTransaccion(pool, tx => encolarCuadro(tx, g.ID_Ruta, usuarioDe(req)));
         res.json({ ok: true, ...transporteDe(r.recordset[0]) });
     } catch (err) { fallo(res, err, 'PUT /rutas/:id/transporte'); }
 });
@@ -572,7 +600,7 @@ router.get('/rutas/:id/imprimir', requireRutasLocales, async (req, res) => {
         if (!id) return res.status(400).json({ error: 'Ruta inválida' });
         const r = await pool.request().input('id', sql.Int, id).query(`
             SELECT g.ID_Ruta, g.Codigo, g.Nombre, g.Estado, g.WhsCode, g.FechaPlan, g.CreadoPor, g.FechaCreacion,
-                   g.FinalizadoPor, g.FechaFinalizacion, g.ProveedorCodigo, g.ProveedorNombre, g.Placa, g.Piloto, c.Nombre AS Tienda
+                   g.FinalizadoPor, g.FechaFinalizacion, g.ProveedorCodigo, g.ProveedorNombre, g.Placa, g.Piloto, g.CuadroDocNum, c.Nombre AS Tienda
             FROM dbo.RutaLocal g LEFT JOIN dbo.CentroDistribucion c ON c.ID_Centro = g.ID_Centro
             WHERE g.ID_Ruta = @id`);
         const g = r.recordset[0];
@@ -599,7 +627,7 @@ router.get('/rutas/:id/imprimir', requireRutasLocales, async (req, res) => {
             ruta: {
                 id: g.ID_Ruta, codigo: g.Codigo, nombre: g.Nombre, estado: g.Estado, bodega: g.WhsCode, tienda: g.Tienda,
                 fechaPlan: g.FechaPlan, creadoPor: g.CreadoPor, creado: g.FechaCreacion,
-                finalizadoPor: g.FinalizadoPor, finalizada: g.FechaFinalizacion, ...transporteDe(g)
+                finalizadoPor: g.FinalizadoPor, finalizada: g.FechaFinalizacion, cuadro: g.CuadroDocNum || null, ...transporteDe(g)
             },
             pedidos: ped.recordset.map(x => {
                 const s = sap[x.OV] || {};

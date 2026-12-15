@@ -109,6 +109,9 @@
   .transp label.todo { grid-column:1 / -1; }
   .transp select, .transp input { width:100%; margin-top:0.12rem; border:1px solid #d9dce0; border-radius:6px; padding:0.35rem 0.4rem; font-family:inherit; font-size:0.8rem; font-weight:600; color:#222; background:#fff; }
   .transp .pide { border-color:#e0a100; background:#fffbf0; }
+  .transp.fijo b { display:block; margin-top:0.12rem; font-size:0.8rem; font-weight:600; color:#222; text-transform:none; letter-spacing:0; }
+  .sap { font-size:0.75rem; font-weight:600; color:#6b7078; padding:0.15rem 0.75rem 0.4rem; }
+  .sap.ok { color:#1b7a3d; } .sap.mal { color:#a15c00; }
   /* Rutas finalizadas: desplegable con buscador */
   .anteriores { background:#fff; border-radius:11px; box-shadow:0 1px 3px rgba(0,0,0,0.08); margin-top:0.2rem; }
   .anteriores summary { cursor:pointer; padding:0.6rem 0.75rem; font-size:0.82rem; font-weight:800; color:#444; list-style:none; display:flex; align-items:center; gap:0.45rem; }
@@ -191,7 +194,7 @@
     <div id="grupos"></div>
     <details class="anteriores" id="antDet" ontoggle="if(this.open)buscarAnteriores()">
       <summary><i class="bi bi-clock-history"></i> Rutas finalizadas</summary>
-      <input class="q" id="antQ" placeholder="Buscar por código, nombre u OV" aria-label="Buscar rutas finalizadas" oninput="clearTimeout(antT); antT = setTimeout(buscarAnteriores, 300)">
+      <input class="q" id="antQ" placeholder="Buscar por código, nombre, OV o cuadro" aria-label="Buscar rutas finalizadas" oninput="clearTimeout(antT); antT = setTimeout(buscarAnteriores, 300)">
       <div class="lista" id="antLista"></div>
     </details>
   </aside>
@@ -398,7 +401,18 @@
     if (g.proveedorCodigo && !lista.some(p => p.codigo === g.proveedorCodigo)) lista.push({ codigo: g.proveedorCodigo, nombre: g.proveedorNombre });
     return `<option value="">${lista.length ? 'Elegir proveedor…' : 'Esta tienda no tiene proveedores: pídelos al administrador'}</option>` + lista.map(p => `<option value="${esc(p.codigo)}" ${p.codigo === g.proveedorCodigo ? 'selected' : ''}>${esc(p.nombre)}</option>`).join('');
   }
+  // Paso a SAP de una ruta finalizada: número de cuadro, motivo si no ha pasado, o en espera.
+  function estadoSap(g) {
+    if (g.cuadro) return `<div class="sap ok"><i class="bi bi-check-circle"></i> Cuadro SAP <b>${esc(g.cuadro)}</b></div>`;
+    if (!g.proveedorCodigo || !g.placa || !g.piloto) return '<div class="sap mal"><i class="bi bi-exclamation-triangle"></i> No pasa a SAP: completa proveedor, placa y piloto</div>';
+    if (g.sapError && g.corregida) return '<div class="sap"><i class="bi bi-hourglass-split"></i> Dato corregido: se vuelve a intentar en la próxima pasada a SAP</div>';
+    if (g.sapError) return `<div class="sap mal"><i class="bi bi-exclamation-triangle"></i> No ha pasado a SAP: ${esc(g.sapError)}</div>`;
+    return '<div class="sap"><i class="bi bi-hourglass-split"></i> En espera de pasar a SAP</div>';
+  }
+  // Finalizada y completa = cerrada. Se abre solo si le falta un dato o si SAP la rechazó.
+  function cerrada(g) { return g.estado !== 'Borrador' && (!!g.cuadro || (!!g.proveedorCodigo && !!g.placa && !!g.piloto && !g.sapError)); }
   function transporteHTML(g) {
+    if (cerrada(g)) return `<div class="transp fijo" data-transp="${g.id}"><label class="todo">Proveedor<b>${esc(g.proveedorNombre || '')}</b></label><label>Placa<b>${esc(g.placa || '')}</b></label><label>Nombre del piloto<b>${esc(g.piloto || '')}</b></label></div>`;
     return `<div class="transp" data-transp="${g.id}">
       <label class="todo">Proveedor<select data-c="proveedor" class="${g.proveedorCodigo ? '' : 'pide'}" onchange="guardarTransp(${g.id}, 'proveedor', this.value)">${opcionesProv(g)}</select></label>
       <label>Placa<input data-c="placa" class="${g.placa ? '' : 'pide'}" maxlength="20" autocomplete="off" value="${esc(g.placa || '')}" onchange="guardarTransp(${g.id}, 'placa', this.value)"></label>
@@ -406,6 +420,8 @@
   }
   function pintarTransp(id) {
     const g = rutaDe(id), caja = document.querySelector(`[data-transp="${id}"]`); if (!g || !caja) return;
+    const sap = document.querySelector(`[data-sap="${id}"]`); if (sap) sap.innerHTML = estadoSap(g);
+    if (cerrada(g)) { caja.outerHTML = transporteHTML(g); return; }
     caja.querySelector('[data-c=proveedor]').innerHTML = opcionesProv(g);
     for (const [c, v] of [['proveedor', g.proveedorCodigo], ['placa', g.placa], ['piloto', g.piloto]]) {
       const el = caja.querySelector(`[data-c=${c}]`); el.classList.toggle('pide', !v);
@@ -416,7 +432,7 @@
   function guardarTransp(id, campo, valor) {
     guardando = guardando.then(async () => {
       const g = rutaDe(id); if (!g) return;
-      try { const r = await enviar(`/api/rutas-locales/rutas/${id}/transporte`, 'PUT', { [campo]: valor }); delete r.ok; Object.assign(g, r); }
+      try { const r = await enviar(`/api/rutas-locales/rutas/${id}/transporte`, 'PUT', { [campo]: valor }); delete r.ok; Object.assign(g, r); g.corregida = true; }
       catch (e) { toast(e.message, true); }
       pintarTransp(id);
     });
@@ -428,7 +444,7 @@
     const falta = g ? [['proveedor', g.proveedorCodigo], ['placa', g.placa], ['nombre del piloto', g.piloto]].filter(x => !x[1]).map(x => x[0]) : [];
     if (falta.length) { toast('Para finalizar la ruta falta: ' + falta.join(', '), true); const el = document.querySelector(`[data-transp="${idGrupo}"] .pide`); if (el) el.focus(); return; }
     const sinFecha = g && !g.fechaPlan ? '\n\nNo tiene día de salida.' : '';
-    if (!confirm(`¿Finalizar la ruta ${g ? nombreRuta(g) : ''}?\n\nSale del tablero y sus pedidos ya no se podrán cambiar. La encuentras en "Rutas finalizadas".${sinFecha}`)) return;
+    if (!confirm(`¿Finalizar la ruta ${g ? nombreRuta(g) : ''}?\n\nSale del tablero y ya no se podrán cambiar sus pedidos, proveedor, placa ni piloto. La encuentras en "Rutas finalizadas".${sinFecha}`)) return;
     try { const r = await enviar(`/api/rutas-locales/rutas/${idGrupo}/finalizar`, 'POST'); toast(`Ruta ${r.codigo} finalizada`); }
     catch (e) { toast(e.message, true); }
     cargar(true);
@@ -449,6 +465,7 @@
             <div class="t">${esc(g.codigo)}${g.nombre ? ' <span>· ' + esc(g.nombre) + '</span>' : ''}</div>
             <div class="m">${g.pedidos.length} pedidos · ${num(kg)} kg${g.fechaPlan ? ' · sale ' + fecha(g.fechaPlan, true) : ''} · finalizada ${fecha(g.finalizada, true)} por ${esc(g.finalizadoPor || '')}</div></button>
           <div hidden>${transporteHTML(g)}<ul>${g.pedidos.map(x => `<li><span class="o">${esc(x.ov)}</span><span class="c">${esc(x.cliente || '')}</span><span class="k">${num(x.kg)} kg</span></li>`).join('')}</ul></div>
+          <div data-sap="${g.id}">${estadoSap(g)}</div>
           <div class="ant-acc"><button class="imp" onclick="imprimirRuta(${g.id})" title="Imprimir el cuadro de ruta"><i class="bi bi-printer"></i> Imprimir cuadro</button></div></div>`;
       }).join('') : `<div class="nada">${q ? 'Ninguna ruta finalizada coincide.' : 'Aún no hay rutas finalizadas.'}</div>`;
     } catch (e) { $('antLista').innerHTML = `<div class="nada">${esc(e.message)}</div>`; }
