@@ -431,6 +431,60 @@ router.get('/rutas-finalizadas', requireRutasLocales, async (req, res) => {
     } catch (err) { fallo(res, err, 'GET /rutas-finalizadas'); }
 });
 
+// GET /api/rutas-locales/rutas/:id/imprimir — datos del cuadro de ruta para imprimir (en armado
+// o finalizada). Peso y líneas: la foto guardada al agregar el pedido (una OV ya entregada en SAP
+// ya no tiene cantidad abierta). Cliente, dirección, teléfono, comentarios y asesor: SAP al momento.
+router.get('/rutas/:id/imprimir', requireRutasLocales, async (req, res) => {
+    try {
+        const pool = getPool();
+        const id = parseInt(req.params.id);
+        if (!id) return res.status(400).json({ error: 'Ruta inválida' });
+        const r = await pool.request().input('id', sql.Int, id).query(`
+            SELECT g.ID_Ruta, g.Codigo, g.Nombre, g.Estado, g.WhsCode, g.FechaPlan, g.CreadoPor, g.FechaCreacion,
+                   g.FinalizadoPor, g.FechaFinalizacion, c.Nombre AS Tienda
+            FROM dbo.RutaLocal g LEFT JOIN dbo.CentroDistribucion c ON c.ID_Centro = g.ID_Centro
+            WHERE g.ID_Ruta = @id`);
+        const g = r.recordset[0];
+        if (!g || g.Estado === 'Anulada') return res.status(404).json({ error: 'Ruta no encontrada' });
+        await tiendaValidada(pool, req, g.WhsCode);
+        const ped = await pool.request().input('id', sql.Int, id).query(`
+            SELECT OV, Orden, Cliente, Kg, Lineas, FechaEntrega FROM dbo.RutaLocalPedido
+            WHERE ID_Ruta = @id AND FechaQuitado IS NULL ORDER BY Orden`);
+        const ovs = ped.recordset.map(x => parseInt(x.OV)).filter(n => Number.isInteger(n) && n > 0);
+        let sap = {};
+        if (ovs.length) {
+            const db = getSapDb(PAIS);
+            const filas = await openQuery(pool, `
+                SELECT r.DocNum, r.DocDate, r.DocDueDate, r.TrnspCode, r.CardCode, r.CardName, r.U_Celular AS Celular,
+                       CAST(r.Address2 AS nvarchar(400)) AS Direccion, r.U_SF_MUNI AS Municipio,
+                       LEFT(CAST(r.Comments AS nvarchar(400)), 400) AS Comentarios, p.SlpName AS Asesor
+                FROM ${db}.dbo.ORDR r WITH (NOLOCK)
+                LEFT JOIN ${db}.dbo.OSLP p WITH (NOLOCK) ON p.SlpCode = r.SlpCode
+                WHERE r.DocNum IN (${ovs.join(',')}) AND r.CANCELED = 'N'`);
+            sap = Object.fromEntries(filas.map(f => [f.DocNum, f]));
+        }
+        const limpio = v => v ? String(v).replace(/[\r\n]+/g, ' ').trim() : null;
+        res.json({
+            ruta: {
+                id: g.ID_Ruta, codigo: g.Codigo, nombre: g.Nombre, estado: g.Estado, bodega: g.WhsCode, tienda: g.Tienda,
+                fechaPlan: g.FechaPlan, creadoPor: g.CreadoPor, creado: g.FechaCreacion,
+                finalizadoPor: g.FinalizadoPor, finalizada: g.FechaFinalizacion
+            },
+            pedidos: ped.recordset.map(x => {
+                const s = sap[x.OV] || {};
+                return {
+                    ov: x.OV, orden: x.Orden, kg: Number(x.Kg) || 0, lineas: x.Lineas,
+                    cliente: s.CardName || x.Cliente, clienteCodigo: s.CardCode || null,
+                    fechaDoc: s.DocDate || null, fechaEntrega: s.DocDueDate || x.FechaEntrega,
+                    forma: FORMAS[s.TrnspCode] || null, telefono: telefonoOV(s.Celular),
+                    direccion: limpio(s.Direccion), municipio: limpio(s.Municipio),
+                    comentarios: limpio(s.Comentarios), asesor: s.Asesor || null
+                };
+            })
+        });
+    } catch (err) { fallo(res, err, 'GET /rutas/:id/imprimir'); }
+});
+
 // PATCH /api/rutas-locales/rutas/:id — { nombre?, fechaPlan? }
 router.patch('/rutas/:id', requireRutasLocales, async (req, res) => {
     try {
