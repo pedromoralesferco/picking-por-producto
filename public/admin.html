@@ -471,6 +471,9 @@
         <div class="tab" data-tab="carriles" onclick="switchTab('carriles')">
             <i class="bi bi-signpost-2"></i> Carriles
         </div>
+        <div class="tab" data-tab="proveedores" id="tabBtnProv" style="display:none" onclick="switchTab('proveedores'); loadProveedores()">
+            <i class="bi bi-truck"></i> Proveedores
+        </div>
     </div>
 
     <!-- Usuarios Tab -->
@@ -518,6 +521,24 @@
                 <button class="btn-primary" onclick="openCarrilModal()"><i class="bi bi-plus-lg"></i> Nuevo Carril</button>
             </div>
             <div id="carrilesGrouped"></div>
+        </div>
+    </div>
+
+    <!-- Proveedores de transporte por tienda (Rutas Locales) -->
+    <div class="tab-content" id="tab-proveedores">
+        <div class="content">
+            <div class="toolbar">
+                <h3><i class="bi bi-truck" style="color:var(--primary)"></i> Proveedores de transporte por tienda</h3>
+                <select id="provFiltro" onchange="renderProveedores()" aria-label="Filtrar por tienda" style="margin-left:auto;margin-right:0.6rem;padding:0.5rem;border:1px solid #ddd;border-radius:8px;font-family:inherit"></select>
+                <button class="btn-primary" onclick="openProvModal()"><i class="bi bi-plus-lg"></i> Agregar proveedor</button>
+            </div>
+            <p style="font-size:0.82rem;color:#777;margin:-0.4rem 0 0.8rem">Es la lista que cada tienda ve en Rutas Locales al elegir el transporte de su ruta.</p>
+            <div class="table-wrap">
+                <table>
+                    <thead><tr><th>Proveedor</th><th>Codigo SAP</th><th>Tiendas</th><th>Acciones</th></tr></thead>
+                    <tbody id="provTable"></tbody>
+                </table>
+            </div>
         </div>
     </div>
 
@@ -676,6 +697,33 @@
             <div class="modal-footer">
                 <button class="btn-cancel" onclick="closeCarrilModal()">Cancelar</button>
                 <button class="btn-save" onclick="saveCarril()">Guardar</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Proveedor Modal -->
+    <div class="modal-overlay" id="provModal" style="display:none" onclick="if(event.target===this)closeProvModal()">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h4 id="provModalTitle">Agregar proveedor</h4>
+                <button class="modal-close" onclick="closeProvModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group" id="provBuscarGroup">
+                    <label>Proveedor (proveedores logisticos de SAP)</label>
+                    <input type="text" id="provBuscar" placeholder="Buscar por nombre o codigo" autocomplete="off" oninput="pintarCatalogo()">
+                    <select id="provSelect" size="6" style="margin-top:0.4rem" aria-label="Proveedor"></select>
+                </div>
+                <div class="form-group">
+                    <label>Tiendas que lo usan
+                        <button type="button" class="btn-sm btn-edit" onclick="marcarProvTiendas(true)">Todas</button>
+                        <button type="button" class="btn-sm btn-edit" onclick="marcarProvTiendas(false)">Ninguna</button></label>
+                    <div id="provTiendas" style="max-height:240px;overflow:auto;border:1px solid #eee;border-radius:8px;padding:0.4rem 0.6rem"></div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn-cancel" onclick="closeProvModal()">Cancelar</button>
+                <button class="btn-save" id="provGuardar" onclick="saveProveedor()">Guardar</button>
             </div>
         </div>
     </div>
@@ -1211,6 +1259,76 @@
             if (carril) openCarrilModal(carril);
         }
 
+        // ── Proveedores de transporte por tienda ──
+        let prov = { tiendas: [], catalogo: [], proveedores: [] }, provEditando = null;
+        async function loadProveedores() {
+            const tabla = document.getElementById('provTable');
+            if (!prov.tiendas.length) tabla.innerHTML = '<tr><td colspan="4">Cargando…</td></tr>';
+            try {
+                const res = await fetch('/api/rutas-locales/admin/proveedores');
+                const d = await res.json();
+                if (!res.ok) throw new Error(d.error || 'Error');
+                prov = d;
+                const f = document.getElementById('provFiltro'), antes = f.value;
+                f.innerHTML = '<option value="">Todas las tiendas</option>' + prov.tiendas.map(t => `<option value="${t.id}">${esc(t.nombre)}</option>`).join('');
+                f.value = antes;
+                renderProveedores();
+            } catch (err) { tabla.innerHTML = `<tr><td colspan="4">${esc(err.message)}</td></tr>`; }
+        }
+        function renderProveedores() {
+            const t = parseInt(document.getElementById('provFiltro').value) || null;
+            const nombre = Object.fromEntries(prov.tiendas.map(x => [x.id, x.nombre]));
+            const lista = prov.proveedores.filter(p => !t || p.tiendas.includes(t));
+            document.getElementById('provTable').innerHTML = lista.map(p => `<tr>
+                <td><strong>${esc(p.nombre)}</strong></td><td>${esc(p.codigo)}</td>
+                <td>${p.tiendas.length === prov.tiendas.length ? '<span class="badge badge-permiso">Todas las tiendas</span>' : p.tiendas.map(id => `<span class="badge badge-permiso">${esc(nombre[id])}</span>`).join(' ')}</td>
+                <td><button class="btn-sm btn-edit" onclick="openProvModal('${esc(p.codigo)}')">Editar</button>
+                    <button class="btn-sm btn-delete" onclick="quitarProveedor('${esc(p.codigo)}')">Quitar</button></td></tr>`).join('')
+                || `<tr><td colspan="4" style="text-align:center;color:#999">${t ? 'Esta tienda no tiene proveedores.' : 'Aun no hay proveedores. Agrega el primero.'}</td></tr>`;
+        }
+        function openProvModal(codigo) {
+            provEditando = codigo ? prov.proveedores.find(p => p.codigo === codigo) : null;
+            document.getElementById('provModalTitle').textContent = provEditando ? provEditando.nombre : 'Agregar proveedor';
+            document.getElementById('provBuscarGroup').style.display = provEditando ? 'none' : '';
+            document.getElementById('provBuscar').value = '';
+            const filtro = parseInt(document.getElementById('provFiltro').value) || null;
+            const marcadas = new Set(provEditando ? provEditando.tiendas : (filtro ? [filtro] : []));
+            document.getElementById('provTiendas').innerHTML = prov.tiendas.map(t => `<label style="display:flex;gap:0.5rem;align-items:center;font-weight:500;padding:0.15rem 0">
+                <input type="checkbox" style="width:auto" value="${t.id}" ${marcadas.has(t.id) ? 'checked' : ''}> ${esc(t.nombre)}</label>`).join('');
+            pintarCatalogo();
+            document.getElementById('provModal').style.display = 'flex';
+        }
+        function closeProvModal() { document.getElementById('provModal').style.display = 'none'; }
+        function pintarCatalogo() {
+            const q = document.getElementById('provBuscar').value.trim().toUpperCase(), ya = new Set(prov.proveedores.map(p => p.codigo));
+            document.getElementById('provSelect').innerHTML = prov.catalogo.filter(p => !ya.has(p.codigo) && (!q || p.nombre.toUpperCase().includes(q) || p.codigo.toUpperCase().includes(q)))
+                .map(p => `<option value="${esc(p.codigo)}">${esc(p.nombre)} · ${esc(p.codigo)}</option>`).join('');
+        }
+        function marcarProvTiendas(si) { document.querySelectorAll('#provTiendas input').forEach(c => { c.checked = si; }); }
+        async function enviarProveedor(codigo, tiendas) {
+            try {
+                const res = await fetch('/api/rutas-locales/admin/proveedores/' + encodeURIComponent(codigo), {
+                    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tiendas }) });
+                const r = await res.json();
+                if (!res.ok) { alert(r.error || 'Error'); return false; }
+                await loadProveedores();
+                return true;
+            } catch (err) { alert('Error de conexion'); return false; }
+        }
+        async function saveProveedor() {
+            const codigo = provEditando ? provEditando.codigo : document.getElementById('provSelect').value;
+            const tiendas = [...document.querySelectorAll('#provTiendas input:checked')].map(c => parseInt(c.value));
+            if (!codigo) { alert('Elige un proveedor de la lista'); return; }
+            if (!tiendas.length) { alert('Marca al menos una tienda'); return; }
+            const b = document.getElementById('provGuardar'); b.disabled = true;
+            if (await enviarProveedor(codigo, tiendas)) closeProvModal();
+            b.disabled = false;
+        }
+        function quitarProveedor(codigo) {
+            const p = prov.proveedores.find(x => x.codigo === codigo);
+            if (p && confirm(`¿Quitar a ${p.nombre} de todas las tiendas? Las rutas que ya lo tienen lo conservan.`)) enviarProveedor(codigo, []);
+        }
+
         // ── Centro group toggle ──
         function toggleCentroGroup(id) {
             document.getElementById(id).classList.toggle('collapsed');
@@ -1227,6 +1345,7 @@
         // ── Init ──
         async function init() {
             await checkAuth();
+            if (misPaises().includes('GT')) document.getElementById('tabBtnProv').style.display = '';   // Rutas Locales: solo Guatemala
             await loadCentros();
             loadUsers();
             loadPickers();

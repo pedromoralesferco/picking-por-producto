@@ -104,6 +104,11 @@
   .grupo-pie button.imp:hover, .ant-acc button.imp:hover { background:#f1f3f5; color:#111; } .grupo-pie button.imp:disabled { color:#aaa; cursor:not-allowed; }
   .anteriores .ant-acc { padding:0 0.75rem 0.45rem; } .ant-acc button.imp { font-size:0.72rem; padding:0.2rem 0.55rem; }
   .grupo-pie button.fin:hover { background:#17703d; color:#fff; } .grupo-pie button.fin:disabled { background:#c9cdd2; cursor:not-allowed; }
+  .transp { display:grid; grid-template-columns:1fr 1fr; gap:0.4rem; padding:0.5rem 0.75rem; background:#fafbfc; border-top:1px solid #f0f1f3; }
+  .transp label { font-size:0.65rem; font-weight:800; color:#8a8f98; text-transform:uppercase; letter-spacing:0.04em; display:block; min-width:0; }
+  .transp label.todo { grid-column:1 / -1; }
+  .transp select, .transp input { width:100%; margin-top:0.12rem; border:1px solid #d9dce0; border-radius:6px; padding:0.35rem 0.4rem; font-family:inherit; font-size:0.8rem; font-weight:600; color:#222; background:#fff; }
+  .transp .pide { border-color:#e0a100; background:#fffbf0; }
   /* Rutas finalizadas: desplegable con buscador */
   .anteriores { background:#fff; border-radius:11px; box-shadow:0 1px 3px rgba(0,0,0,0.08); margin-top:0.2rem; }
   .anteriores summary { cursor:pointer; padding:0.6rem 0.75rem; font-size:0.82rem; font-weight:800; color:#444; list-style:none; display:flex; align-items:center; gap:0.45rem; }
@@ -260,6 +265,8 @@
   async function cargar(silencioso) {
     if (!silencioso) $('filas').innerHTML = '<tr><td colspan="10" class="vacio">Cargando…</td></tr>';
     try {
+      await guardando;   // que no se lea la ruta antes de terminar de guardar su transporte
+      await cargarTransporte();
       const [r, g] = await Promise.all([
         api('/api/rutas-locales/backlog?bodega=' + encodeURIComponent(bodega)),
         api('/api/rutas-locales/rutas?bodega=' + encodeURIComponent(bodega)).catch(() => ({ rutas: [] }))
@@ -378,11 +385,50 @@
     catch (e) { toast(e.message, true); }
     cargar(true);
   }
-  function imprimirRuta(idGrupo) { window.open('/ruta-local-print.html?id=' + idGrupo, '_blank'); }
+  function imprimirRuta(idGrupo) { const w = window.open('', '_blank'); guardando.then(() => { if (w) w.location.href = '/ruta-local-print.html?id=' + idGrupo; }); }
+  // ── Transporte de la ruta: proveedor (lista de la tienda), placa y piloto ──
+  let transp = { bodega: null, proveedores: [] }, finalizadas = [], guardando = Promise.resolve();
+  async function cargarTransporte() {
+    try { transp = await api('/api/rutas-locales/proveedores?bodega=' + encodeURIComponent(bodega)); }
+    catch (e) { transp = { bodega: null, proveedores: [] }; toast('No se pudo cargar la lista de proveedores', true); }
+  }
+  function rutaDe(id) { return grupos.find(x => x.id === id) || finalizadas.find(x => x.id === id); }
+  function opcionesProv(g) {
+    const lista = transp.proveedores.slice();
+    if (g.proveedorCodigo && !lista.some(p => p.codigo === g.proveedorCodigo)) lista.push({ codigo: g.proveedorCodigo, nombre: g.proveedorNombre });
+    return `<option value="">${lista.length ? 'Elegir proveedor…' : 'Esta tienda no tiene proveedores: pídelos al administrador'}</option>` + lista.map(p => `<option value="${esc(p.codigo)}" ${p.codigo === g.proveedorCodigo ? 'selected' : ''}>${esc(p.nombre)}</option>`).join('');
+  }
+  function transporteHTML(g) {
+    return `<div class="transp" data-transp="${g.id}">
+      <label class="todo">Proveedor<select data-c="proveedor" class="${g.proveedorCodigo ? '' : 'pide'}" onchange="guardarTransp(${g.id}, 'proveedor', this.value)">${opcionesProv(g)}</select></label>
+      <label>Placa<input data-c="placa" class="${g.placa ? '' : 'pide'}" maxlength="20" autocomplete="off" value="${esc(g.placa || '')}" onchange="guardarTransp(${g.id}, 'placa', this.value)"></label>
+      <label>Nombre del piloto<input data-c="piloto" class="${g.piloto ? '' : 'pide'}" maxlength="50" autocomplete="off" value="${esc(g.piloto || '')}" onchange="guardarTransp(${g.id}, 'piloto', this.value)"></label></div>`;
+  }
+  function pintarTransp(id) {
+    const g = rutaDe(id), caja = document.querySelector(`[data-transp="${id}"]`); if (!g || !caja) return;
+    caja.querySelector('[data-c=proveedor]').innerHTML = opcionesProv(g);
+    for (const [c, v] of [['proveedor', g.proveedorCodigo], ['placa', g.placa], ['piloto', g.piloto]]) {
+      const el = caja.querySelector(`[data-c=${c}]`); el.classList.toggle('pide', !v);
+      if (c !== 'proveedor' && el !== document.activeElement) el.value = v || '';
+    }
+  }
+  // Los guardados van en fila: finalizar, imprimir y recargar esperan al último.
+  function guardarTransp(id, campo, valor) {
+    guardando = guardando.then(async () => {
+      const g = rutaDe(id); if (!g) return;
+      try { const r = await enviar(`/api/rutas-locales/rutas/${id}/transporte`, 'PUT', { [campo]: valor }); delete r.ok; Object.assign(g, r); }
+      catch (e) { toast(e.message, true); }
+      pintarTransp(id);
+    });
+    return guardando;
+  }
   async function finalizarRuta(idGrupo) {
+    await guardando;
     const g = grupos.find(x => x.id === idGrupo);
+    const falta = g ? [['proveedor', g.proveedorCodigo], ['placa', g.placa], ['nombre del piloto', g.piloto]].filter(x => !x[1]).map(x => x[0]) : [];
+    if (falta.length) { toast('Para finalizar la ruta falta: ' + falta.join(', '), true); const el = document.querySelector(`[data-transp="${idGrupo}"] .pide`); if (el) el.focus(); return; }
     const sinFecha = g && !g.fechaPlan ? '\n\nNo tiene día de salida.' : '';
-    if (!confirm(`¿Finalizar la ruta ${g ? nombreRuta(g) : ''}?\n\nSale del tablero y ya no se podrá editar. La encuentras en "Rutas finalizadas".${sinFecha}`)) return;
+    if (!confirm(`¿Finalizar la ruta ${g ? nombreRuta(g) : ''}?\n\nSale del tablero y sus pedidos ya no se podrán cambiar. La encuentras en "Rutas finalizadas".${sinFecha}`)) return;
     try { const r = await enviar(`/api/rutas-locales/rutas/${idGrupo}/finalizar`, 'POST'); toast(`Ruta ${r.codigo} finalizada`); }
     catch (e) { toast(e.message, true); }
     cargar(true);
@@ -396,13 +442,14 @@
     try {
       const d = await api(`/api/rutas-locales/rutas-finalizadas?bodega=${encodeURIComponent(bodega)}&q=${encodeURIComponent(q)}`);
       if (q !== $('antQ').value.trim()) return;   // llegó una búsqueda más nueva
+      finalizadas = d.rutas;
       $('antLista').innerHTML = d.rutas.length ? d.rutas.map(g => {
         const kg = g.pedidos.reduce((s, x) => s + x.kg, 0);
         return `<div class="ant"><button onclick="const u=this.nextElementSibling; u.hidden=!u.hidden" aria-label="Ver pedidos de la ruta ${esc(g.codigo)}">
             <div class="t">${esc(g.codigo)}${g.nombre ? ' <span>· ' + esc(g.nombre) + '</span>' : ''}</div>
             <div class="m">${g.pedidos.length} pedidos · ${num(kg)} kg${g.fechaPlan ? ' · sale ' + fecha(g.fechaPlan, true) : ''} · finalizada ${fecha(g.finalizada, true)} por ${esc(g.finalizadoPor || '')}</div></button>
-          <div class="ant-acc"><button class="imp" onclick="imprimirRuta(${g.id})" title="Imprimir el cuadro de ruta"><i class="bi bi-printer"></i> Imprimir cuadro</button></div>
-          <ul hidden>${g.pedidos.map(x => `<li><span class="o">${esc(x.ov)}</span><span class="c">${esc(x.cliente || '')}</span><span class="k">${num(x.kg)} kg</span></li>`).join('')}</ul></div>`;
+          <div hidden>${transporteHTML(g)}<ul>${g.pedidos.map(x => `<li><span class="o">${esc(x.ov)}</span><span class="c">${esc(x.cliente || '')}</span><span class="k">${num(x.kg)} kg</span></li>`).join('')}</ul></div>
+          <div class="ant-acc"><button class="imp" onclick="imprimirRuta(${g.id})" title="Imprimir el cuadro de ruta"><i class="bi bi-printer"></i> Imprimir cuadro</button></div></div>`;
       }).join('') : `<div class="nada">${q ? 'Ninguna ruta finalizada coincide.' : 'Aún no hay rutas finalizadas.'}</div>`;
     } catch (e) { $('antLista').innerHTML = `<div class="nada">${esc(e.message)}</div>`; }
   }
@@ -430,10 +477,11 @@
               <span class="o">${esc(x.ov)}</span><span class="c">${esc(x.vivo ? x.vivo.cliente : (x.cliente || ''))}${x.vivo ? '' : ' · ya no está en el backlog'}</span>
               <span class="k">${num(x.vivo ? x.vivo.kg : x.kg)} kg</span>
               <button onclick="quitarDeGrupo(${g.id}, ${x.ov})" title="Sacar de la ruta" aria-label="Sacar OV ${x.ov} de la ruta"><i class="bi bi-x-lg"></i></button></li>`).join('')}</ul>
+          ${transporteHTML(g)}
           <div class="grupo-pie"><span>${esc(g.creadoPor || '')}</span>
             <span class="acc"><button onclick="deshacerGrupo(${g.id})">Deshacer</button>
               <button class="imp" onclick="imprimirRuta(${g.id})" ${filas.length ? '' : 'disabled'} title="Imprimir el cuadro de ruta"><i class="bi bi-printer"></i> Imprimir</button>
-              <button class="fin" onclick="finalizarRuta(${g.id})" ${filas.length ? '' : 'disabled'} title="Da la ruta por terminada: sale del tablero y ya no se edita"><i class="bi bi-check2-circle"></i> Finalizar</button></span></div>
+              <button class="fin" onclick="finalizarRuta(${g.id})" ${filas.length ? '' : 'disabled'} title="Da la ruta por terminada (pide proveedor, placa y piloto)"><i class="bi bi-check2-circle"></i> Finalizar</button></span></div>
         </div>`;
       }).join('')}
       <div class="grupo-nuevo" data-grupo="nuevo"><i class="bi bi-plus-circle"></i> ${grupos.length ? 'Arrastra pedidos aquí para crear otra ruta' : 'Selecciona pedidos y presiona <b>Crear ruta</b>, o arrástralos aquí'}</div>`;

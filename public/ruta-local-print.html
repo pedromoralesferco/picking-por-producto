@@ -52,6 +52,8 @@
   function num(n, dec) { return Number(n || 0).toLocaleString('es-GT', { minimumFractionDigits: dec || 0, maximumFractionDigits: dec || 0 }); }
   function esc(s) { const e = document.createElement('span'); e.textContent = s == null ? '' : String(s); return e.innerHTML; }
 
+  function dato(v) { return v ? esc(v) : '<span class="linea"></span>'; }   // sin dato: línea para llenar a mano
+
   async function cargar() {
     if (!id) { document.getElementById('msg').textContent = 'Falta el número de ruta.'; return; }
     try {
@@ -97,8 +99,9 @@
         <div><b>Día de salida:</b> ${g.fechaPlan ? fecha(g.fechaPlan) : '<span class="linea"></span>'}</div>
         <div><b>Planificado por:</b> ${esc(g.creadoPor || '')}</div>
         <div><b>Pedidos / peso:</b> ${P.length} pedidos · ${num(kg / 1000, 2)} TON</div>
-        <div><b>Piloto:</b> <span class="linea"></span></div>
-        <div><b>Placa:</b> <span class="linea"></span></div>
+        <div><b>Proveedor:</b> ${dato(g.proveedorNombre)}</div>
+        <div><b>Placa:</b> ${dato(g.placa)}</div>
+        <div><b>Piloto:</b> ${dato(g.piloto)}</div>
       </div>
       <table>
         <thead><tr>
