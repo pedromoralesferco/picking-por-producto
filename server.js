@@ -167,6 +167,19 @@ try {
     console.error('AVISO: Rutas Locales deshabilitado (fallo al cargar el modulo):', err.message);
 }
 
+// Calidad (blindado): auditoría ciega por licencia (tarima). Solo registra estadística;
+// no bloquea despachos ni escribe a Lisa/SAP. Ver routes/calidad-api.js.
+try {
+    const calidadApi = require('./routes/calidad-api');
+    app.use('/api/calidad', calidadApi);
+    app.get('/calidad', requireAuthPage, requireCentro, requirePermisoPage('calidad'), (req, res) => {
+        res.sendFile(path.join(__dirname, 'public', 'calidad.html'));
+    });
+    console.log('Modulo Calidad cargado.');
+} catch (err) {
+    console.error('AVISO: Calidad deshabilitado (fallo al cargar el modulo):', err.message);
+}
+
 // Planificación (conector MCP "Ferco Planificación", blindado): API de lectura
 // autenticada por pase (Bearer de Supabase Auth), no por sesión.
 try {
