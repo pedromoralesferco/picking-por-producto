@@ -12,6 +12,7 @@
 // ============================================================
 const crypto = require('crypto');
 const { getPool, getPlanPool, sql } = require('../db');
+const { lanzarCreacionCuadros } = require('./lanzar-cuadros');
 const { editarCuadro } = require('./cuadro-crud-api');
 
 const TOKEN_MIN = 15;
@@ -46,28 +47,6 @@ function requireEscritura(req, res, next) {
     const u = req.planUser;
     if (u.rol === 'Admin' || (u.permisos && u.permisos.includes('priorizacion'))) return next();
     return res.status(403).json({ error: 'Para escribir necesitas el permiso "Priorizacion" en el app de Picking (o ser Admin)' });
-}
-
-// Lanza el robot de importación de rutas (staging → cuadros SAP) en UiPath Orchestrator.
-async function lanzarRobotRutas() {
-    const need = ['UIPATH_TOKEN_URL', 'UIPATH_CLIENT_ID', 'UIPATH_CLIENT_SECRET', 'UIPATH_STARTJOBS_URL', 'UIPATH_RELEASE_KEY', 'UIPATH_ORG_UNIT'];
-    const falta = need.filter(k => !process.env[k]);
-    if (falta.length) throw new Error('UiPath no configurado en el app: faltan ' + falta.join(', '));
-    const tr = await fetch(process.env.UIPATH_TOKEN_URL, {
-        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ grant_type: 'client_credentials', client_id: process.env.UIPATH_CLIENT_ID, client_secret: process.env.UIPATH_CLIENT_SECRET, scope: 'OR.Jobs' })
-    });
-    if (!tr.ok) { const t = (await tr.text().catch(() => '')).slice(0, 200); throw new Error(`UiPath token HTTP ${tr.status}: ${t} (revisa UIPATH_CLIENT_SECRET en el .env: si trae # debe ir entre comillas)`); }
-    const tok = await tr.json();
-    const sr = await fetch(process.env.UIPATH_STARTJOBS_URL, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${tok.access_token}`, 'Content-Type': 'application/json', 'X-UIPATH-OrganizationUnitId': process.env.UIPATH_ORG_UNIT },
-        body: JSON.stringify({ startInfo: { ReleaseKey: process.env.UIPATH_RELEASE_KEY, Strategy: 'ModernJobsCount', JobsCount: 1, InputArguments: '{}' } })
-    });
-    const body = await sr.text();
-    if (!(sr.status === 200 || sr.status === 201)) throw new Error(`UiPath StartJobs HTTP ${sr.status}: ${body.slice(0, 200)}`);
-    let job = null; try { job = JSON.parse(body).value[0]; } catch { /* sin cuerpo */ }
-    return job ? { id: job.Id, key: job.Key, estado: job.State, creado: job.CreationTime } : { ok: true };
 }
 
 module.exports = function montar(router, h) {
@@ -136,7 +115,7 @@ module.exports = function montar(router, h) {
             if (val.errores.length) return res.status(422).json({ error: 'La validación tiene errores; corrígelos antes de agregar', vistaPrevia });
             return dosPasos('agregar_docs_cuadro', params, req, res, vistaPrevia, async () => {
                 const r = await editarCuadro(getPool(), n, { agregar: resueltos.map(d => ({ ov: d.documento, tipo: d.tipo })) }, autorDe(req.planUser));
-                res.status(r.status).json({ paso: 'aplicado', ...r.body, siguiente: 'Correr SyncEdicionesCuadro en UiPath para reflejarlo en SAP' });
+                res.status(r.status).json({ paso: 'aplicado', ...r.body, siguiente: 'El Orquestador lo refleja en SAP en unos 10 minutos (SYNC_EDICIONES_CUADRO)' });
             });
         } catch (e) { fallo(res, e, 'Error al agregar documentos'); }
     });
@@ -173,19 +152,16 @@ module.exports = function montar(router, h) {
                 destino: destino === 'eliminar' ? 'eliminar (quedan No Despachada; en SAP se quitan del cuadro con el Sync)' : destino === 'nuevo' ? 'complemento nuevo (nombre "... - COMP", lo crea el Sync)' : { cuadro: destinoCab.RouteNumber, nombre: destinoCab.RouteName, kgActual: destinoCab.Kg }, validacion };
             return dosPasos('quitar_docs_cuadro', params, req, res, vistaPrevia, async () => {
                 const r = await editarCuadro(getPool(), n, { quitar: lista.map(x => ({ ov: x.documento, tipo: x.tipo })), destino }, autorDe(req.planUser));
-                res.status(r.status).json({ paso: 'aplicado', ...r.body, siguiente: 'Correr SyncEdicionesCuadro en UiPath para reflejarlo en SAP' });
+                res.status(r.status).json({ paso: 'aplicado', ...r.body, siguiente: 'El Orquestador lo refleja en SAP en unos 10 minutos (SYNC_EDICIONES_CUADRO)' });
             });
         } catch (e) { fallo(res, e, 'Error al quitar documentos'); }
     });
 
-    // ── Crear cuadros nuevos: staging (Supabase) + robot de importación ────────
+    // ── Crear cuadros nuevos: staging (Supabase, con el país del centro) + Orquestador ────────
     router.post('/cuadros', requireCentro, conBacklog, requireEscritura, async (req, res) => {
         try {
             const cuadros = Array.isArray(req.body.cuadros) ? req.body.cuadros : [];
             if (!cuadros.length) return res.status(400).json({ error: 'Envía la lista de cuadros' });
-            // El robot de rutas crea en la base de Guatemala (sboferco) y el staging solo lleva el
-            // código del almacén: '67' de El Salvador (Nejapa) caería en CEDI Toto.
-            if (req.centro.pais !== 'GT') return res.status(501).json({ error: 'Crear cuadros por el conector solo está disponible para centros de Guatemala' });
             const base = (process.env.PLAN_STAGING_URL || '').replace(/\/$/, ''), key = process.env.PLAN_STAGING_KEY;
             if (!base || !key) return res.status(503).json({ error: 'Staging no configurado en el app (PLAN_STAGING_URL / PLAN_STAGING_KEY)' });
             const pool = await getPlanPool();
@@ -207,17 +183,17 @@ module.exports = function montar(router, h) {
                 const cap = (det && det.camion) ? String(det.camion).replace(/T$/i, '') : null;
                 lotes.push({ lote, ruta: c.nombre, fecha: c.fecha, documentos: c.documentos.length });
                 for (const dd of (det ? det.documentos : [])) {
-                    filas.push({ lote_id: lote, archivo, ruta: c.nombre, peso: dd.Kg != null ? String(dd.Kg) : null, documento: dd.Documento, tipo: dd.Tipo, capacidad: cap, almacen_origen: req.centro.codigo, fecha_carga: c.fecha, estado: 'pendiente' });
+                    filas.push({ lote_id: lote, pais: req.centro.pais, archivo, ruta: c.nombre, peso: dd.Kg != null ? String(dd.Kg) : null, documento: dd.Documento, tipo: dd.Tipo, capacidad: cap, almacen_origen: req.centro.codigo, fecha_carga: c.fecha, estado: 'pendiente' });
                 }
             }
             const params = { cuadros: plan, lanzar_robot: req.body.lanzar_robot !== false };
-            const vistaPrevia = { archivo, lotes, filas: filas.length, validacion: val, nota: 'El robot crea un cuadro por ruta en SAP; el app lo ingesta en ~5 min. Después puedes fijar prioridad y fecha.' };
+            const vistaPrevia = { pais: req.centro.pais, almacenOrigen: req.centro.codigo, archivo, lotes, filas: filas.length, validacion: val, nota: 'El Orquestador crea un cuadro por ruta en la empresa de SAP del país del centro; el app lo ingesta en ~5 min. Después puedes fijar prioridad y fecha.' };
             return dosPasos('crear_cuadros', params, req, res, vistaPrevia, async () => {
                 const r = await fetch(`${base}/rest/v1/rutas_staging`, { method: 'POST', headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', Prefer: 'return=minimal' }, body: JSON.stringify(filas) });
                 if (!r.ok) throw new Error(`Supabase ${r.status}: ${(await r.text()).slice(0, 200)}`);
                 let robot = null, errorRobot = null;
-                if (params.lanzar_robot) { try { robot = await lanzarRobotRutas(); } catch (e) { errorRobot = e.message; } }
-                res.json({ paso: 'aplicado', archivo, lotes, filasInsertadas: filas.length, robot, errorRobot, siguiente: req.centro.alcance === 'completo' ? 'Revisar con estado_staging que cada lote quede "completado" y con cola_cuadros que el cuadro aparezca en el app' : 'Revisar con estado_staging que cada lote quede "completado" (con su número de cuadro de SAP); los documentos salen del backlog en el siguiente corte (15 min)' });
+                if (params.lanzar_robot) { try { robot = await lanzarCreacionCuadros(autorDe(req.planUser)); } catch (e) { errorRobot = e.message; } }
+                res.json({ paso: 'aplicado', pais: req.centro.pais, archivo, lotes, filasInsertadas: filas.length, robot, errorRobot, siguiente: req.centro.alcance === 'completo' ? 'Revisar con estado_staging que cada lote quede "completado" y con cola_cuadros que el cuadro aparezca en el app' : 'Revisar con estado_staging que cada lote quede "completado" (con su número de cuadro de SAP); los documentos salen del backlog en el siguiente corte (15 min)' });
             });
         } catch (e) { fallo(res, e, 'Error al crear cuadros'); }
     });
@@ -226,11 +202,11 @@ module.exports = function montar(router, h) {
     router.post('/robot/importar-rutas', requireCentro, conBacklog, requireEscritura, async (req, res) => {
         try {
             const params = { accion: 'lanzar_robot_rutas' };
-            return dosPasos('lanzar_robot', params, req, res, { nota: 'Lanza Planificacion_SAP_Z5Locales: procesa TODO lo pendiente del staging (todos los equipos). Revisa estado_staging antes.' }, async () => {
-                const job = await lanzarRobotRutas();
+            return dosPasos('lanzar_robot', params, req, res, { nota: 'Lanza CREAR_CUADROS_RUTA en el Orquestador: procesa TODO lo pendiente del staging (todos los equipos y países). Revisa estado_staging antes.' }, async () => {
+                const job = await lanzarCreacionCuadros(autorDe(req.planUser));
                 res.json({ paso: 'aplicado', job });
             });
-        } catch (e) { fallo(res, e, 'Error al lanzar el robot'); }
+        } catch (e) { fallo(res, e, 'Error al lanzar la creación de cuadros'); }
     });
 
     // ── Prioridad y fecha de un cuadro (con candado: hay que decir lo que se vio) ──

@@ -1,49 +1,48 @@
 // ============================================================
 // /api/cargar-rutas — carga de plantillas de rutas al staging (Supabase
-// rutas_staging) y disparo del robot de importación (UiPath), desde el app.
+// rutas_staging) y lanzamiento de CREAR_CUADROS_RUTA (Orquestador), desde el app.
 // Reemplaza el salto SharePoint -> Power Automate: el usuario sube la MISMA
 // plantilla (RUTA;PESO;DOCUMENTO;TIPO;CAPACIDAD;ALMACENORIGEN) y un botón
-// "Procesar" la inserta en el staging y corre el robot.
+// "Procesar" la inserta en el staging, con el país del centro, y lanza el proceso.
 //
-// NUNCA escribe a SAP: solo anexa filas 'pendiente' al staging; el robot de
-// UiPath es quien crea los cuadros en SAP (igual que el flujo actual).
+// NUNCA escribe a SAP: solo anexa filas 'pendiente' al staging; el proceso del
+// Orquestador crea los cuadros en la empresa de SAP de ese país.
 // Auth: sesión del app + permiso 'planificador' (o Admin).
 // ============================================================
 const express = require('express');
 const crypto = require('crypto');
+const { sql, getPool } = require('../db');
 const { requireAuth, requirePermiso } = require('../middleware/auth');
+const { lanzarCreacionCuadros } = require('./lanzar-cuadros');
 const router = express.Router();
 
 router.use(requireAuth, requirePermiso('planificador'));
 
-// ── Config del staging / robot ─────────────────────────────
+// ── Config del staging ─────────────────────────────
 function stagingCfg() {
     const base = (process.env.PLAN_STAGING_URL || '').replace(/\/$/, '');
     const key = process.env.PLAN_STAGING_KEY;
     return { base, key, ok: !!(base && key) };
 }
 
-// Lanza el robot de importación de rutas (staging → cuadros SAP) en UiPath.
-// Mismo mecanismo que start_import_rutas.py y el conector MCP.
-async function lanzarRobotRutas() {
-    const need = ['UIPATH_TOKEN_URL', 'UIPATH_CLIENT_ID', 'UIPATH_CLIENT_SECRET', 'UIPATH_STARTJOBS_URL', 'UIPATH_RELEASE_KEY', 'UIPATH_ORG_UNIT'];
-    const falta = need.filter(k => !process.env[k]);
-    if (falta.length) throw new Error('UiPath no configurado en el app: faltan ' + falta.join(', '));
-    const tr = await fetch(process.env.UIPATH_TOKEN_URL, {
-        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ grant_type: 'client_credentials', client_id: process.env.UIPATH_CLIENT_ID, client_secret: process.env.UIPATH_CLIENT_SECRET, scope: 'OR.Jobs' })
-    });
-    if (!tr.ok) { const t = (await tr.text().catch(() => '')).slice(0, 200); throw new Error(`UiPath token HTTP ${tr.status}: ${t}`); }
-    const tok = await tr.json();
-    const sr = await fetch(process.env.UIPATH_STARTJOBS_URL, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${tok.access_token}`, 'Content-Type': 'application/json', 'X-UIPATH-OrganizationUnitId': process.env.UIPATH_ORG_UNIT },
-        body: JSON.stringify({ startInfo: { ReleaseKey: process.env.UIPATH_RELEASE_KEY, Strategy: 'ModernJobsCount', JobsCount: 1, InputArguments: '{}' } })
-    });
-    const body = await sr.text();
-    if (!(sr.status === 200 || sr.status === 201)) throw new Error(`UiPath StartJobs HTTP ${sr.status}: ${body.slice(0, 200)}`);
-    let job = null; try { job = JSON.parse(body).value[0]; } catch { /* sin cuerpo */ }
-    return job ? { id: job.Id, key: job.Key, estado: job.State, creado: job.CreationTime } : { ok: true };
+// País del centro seleccionado: decide la empresa de SAP donde se crean los cuadros.
+// El almacén solo no alcanza: '01' existe en GT, HN y MX, y '67' en GT, SV y MX.
+const EMPRESAS = { GT: 'Guatemala', SV: 'El Salvador', HN: 'Honduras', MX: 'México' };
+function paisDe(req) {
+    const p = String(req.session.user.selectedPais || '').toUpperCase();
+    return EMPRESAS[p] ? p : null;
+}
+// Manda a "inválidas" las filas cuyo almacén no es un centro del país seleccionado.
+async function separarAlmacenesAjenos(p, pais) {
+    const r = await getPool().request().input('p', sql.VarChar(2), pais).query('SELECT Codigo FROM dbo.CentroDistribucion WHERE Pais = @p');
+    const validos = new Set(r.recordset.map(x => String(x.Codigo || '').trim()));
+    const ok = [];
+    for (const f of p.filas) {
+        if (validos.has(f.almacen_origen)) ok.push(f);
+        else p.invalidas.push({ linea: f.linea, motivo: `el almacén "${f.almacen_origen}" no es de ${EMPRESAS[pais]} (el país del centro en el que estás)` });
+    }
+    p.filas = ok;
+    p.invalidas.sort((a, b) => a.linea - b.linea);
 }
 
 // ── Parser de la plantilla ─────────────────────────────────
@@ -97,7 +96,8 @@ function parsePlantilla(texto) {
         let tipo = get('tipo').toUpperCase();
         const pesoRaw = get('peso').replace(',', '.');
         const capRaw = get('capacidad').toUpperCase().replace(/\s*T$/,'').replace(',', '.');
-        const almacen = get('almacen_origen');
+        let almacen = get('almacen_origen').replace(/"/g, '').trim();
+        if (/^\d$/.test(almacen)) almacen = '0' + almacen;   // Excel le quita el cero a "01"
 
         // fila totalmente vacía → ignorar en silencio
         if (!ruta && !documento && !tipo && !pesoRaw) continue;
@@ -115,7 +115,7 @@ function parsePlantilla(texto) {
         if (!almacen) motivos.push('sin ALMACENORIGEN');
 
         if (motivos.length) { invalidas.push({ linea: i + 1, motivo: motivos.join(', '), raw }); continue; }
-        filas.push({ ruta, documento, tipo, peso, capacidad, almacen_origen: almacen });
+        filas.push({ linea: i + 1, ruta, documento, tipo, peso, capacidad, almacen_origen: almacen });
     }
     return { filas, invalidas, headerOk: true, delim, columnas: headerCells };
 }
@@ -133,11 +133,15 @@ function resumenPorRuta(filas) {
 }
 
 // ── POST /preview — parsea y devuelve el resumen (sin escribir nada) ──
-router.post('/preview', (req, res) => {
+router.post('/preview', async (req, res) => {
     try {
         const p = parsePlantilla(req.body && req.body.texto);
         if (p.error) return res.status(400).json({ error: p.error, columnas: p.columnas });
+        const pais = paisDe(req);
+        if (!pais) return res.status(400).json({ error: 'Selecciona un centro antes de cargar rutas: su país define en qué empresa de SAP se crean.' });
+        await separarAlmacenesAjenos(p, pais);
         res.json({
+            pais, paisNombre: EMPRESAS[pais],
             rutas: resumenPorRuta(p.filas),
             totalFilas: p.filas.length,
             totalRutas: new Set(p.filas.map(f => f.ruta)).size,
@@ -146,7 +150,7 @@ router.post('/preview', (req, res) => {
     } catch (e) { res.status(500).json({ error: 'No se pudo leer la plantilla: ' + e.message }); }
 });
 
-// ── POST /procesar — inserta en staging + lanza el robot ──
+// ── POST /procesar — inserta en staging + lanza la creación en SAP ──
 // Body: { texto, archivo?, fecha? (AAAA-MM-DD) }
 router.post('/procesar', async (req, res) => {
     try {
@@ -155,6 +159,11 @@ router.post('/procesar', async (req, res) => {
 
         const p = parsePlantilla(req.body && req.body.texto);
         if (p.error) return res.status(400).json({ error: p.error });
+        const pais = paisDe(req);
+        if (!pais) return res.status(400).json({ error: 'Selecciona un centro antes de cargar rutas: su país define en qué empresa de SAP se crean.' });
+        // La pantalla manda el país que mostró: si cambiaron de centro en otra pestaña, no se carga a otra empresa.
+        if (req.body.pais && req.body.pais !== pais) return res.status(409).json({ error: `Cambiaste de centro: ahora estás en ${EMPRESAS[pais]}. Vuelve a subir el archivo.` });
+        await separarAlmacenesAjenos(p, pais);
         if (!p.filas.length) return res.status(400).json({ error: 'No hay filas válidas para cargar.' });
 
         const fecha = (req.body && req.body.fecha && /^\d{4}-\d{2}-\d{2}$/.test(req.body.fecha)) ? req.body.fecha : null;
@@ -167,6 +176,7 @@ router.post('/procesar', async (req, res) => {
 
         const filas = p.filas.map(f => ({
             lote_id: porRuta.get(f.ruta),
+            pais,
             archivo,
             ruta: f.ruta,
             peso: f.peso,
@@ -186,21 +196,21 @@ router.post('/procesar', async (req, res) => {
         });
         if (!r.ok) return res.status(502).json({ error: `Supabase ${r.status}: ${(await r.text().catch(() => '')).slice(0, 300)}` });
 
-        // 2) Disparar el robot
+        // 2) Lanzar el proceso del Orquestador
         let robot = null, errorRobot = null;
-        try { robot = await lanzarRobotRutas(); } catch (e) { errorRobot = e.message; }
+        try { robot = await lanzarCreacionCuadros(u.usuario || u.nombre); } catch (e) { errorRobot = e.message; }
 
         const lotes = [...porRuta.entries()].map(([ruta, lote_id]) => ({ ruta, lote_id }));
         res.json({
             filasInsertadas: filas.length,
             totalRutas: lotes.length,
             omitidas: p.invalidas.length,
-            archivo, fecha,
+            archivo, fecha, pais,
             lotes,
             robot, errorRobot,
             nota: errorRobot
-                ? 'Las rutas quedaron en el staging, pero el robot no arrancó: revisa el mensaje y vuelve a correrlo.'
-                : 'Robot encolado. El robot crea un cuadro por ruta en SAP y el app lo ingesta en ~5 min.'
+                ? 'Las rutas quedaron en el staging, pero el proceso no arrancó: avisa a TI para lanzarlo desde el Orquestador. No vuelvas a subir el archivo.'
+                : `Se crea un cuadro por ruta en SAP ${EMPRESAS[pais]} y el app lo ingesta en ~5 min.`
         });
     } catch (e) { res.status(500).json({ error: 'Error al procesar: ' + e.message }); }
 });

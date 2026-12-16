@@ -103,7 +103,7 @@ try {
     const planificadorApiRoutes = require('./routes/planificador-api');
     app.use('/api/planificador', planificadorApiRoutes);
     // El módulo "Planificador de Rutas" se reutiliza como "Cargar Rutas":
-    // subir la plantilla -> staging (Supabase) + robot UiPath. Mismo permiso.
+    // subir la plantilla -> staging (Supabase) + proceso del Orquestador. Mismo permiso.
     const cargarRutasApi = require('./routes/cargar-rutas-api');
     app.use('/api/cargar-rutas', cargarRutasApi);
     app.get('/planificador', requireAuthPage, requireCentro, requirePermisoPage('planificador'), (req, res) => {

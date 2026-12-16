@@ -405,12 +405,12 @@ function paradaDe(d) {
 // Documentos que ya se mandaron al staging de rutas en las últimas 24 h (pendientes o ya creados
 // en SAP). El snapshot del backlog se refresca cada 15 min: sin esto, un documento recién enviado
 // se podría planificar dos veces dentro de esa ventana. Si el staging no responde, solo avisa.
-async function enviadosAlStaging(docs) {
+async function enviadosAlStaging(docs, pais) {
     const base = (process.env.PLAN_STAGING_URL || '').replace(/\/$/, ''), key = process.env.PLAN_STAGING_KEY;
     if (!base || !key || !docs.length) return { filas: [], error: null };
     try {
         const desde = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
-        const url = `${base}/rest/v1/rutas_staging?select=documento,ruta,estado,cuadro_docnum,created_at,completed_at&documento=in.(${docs.map(encodeURIComponent).join(',')})&estado=neq.error&created_at=gte.${desde}&order=id.desc`;
+        const url = `${base}/rest/v1/rutas_staging?select=documento,ruta,estado,cuadro_docnum,created_at,completed_at&pais=eq.${encodeURIComponent(pais)}&documento=in.(${docs.map(encodeURIComponent).join(',')})&estado=neq.error&created_at=gte.${desde}&order=id.desc`;
         const r = await fetch(url, { headers: { apikey: key, Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(8000) });
         if (!r.ok) return { filas: [], error: `staging HTTP ${r.status}` };
         return { filas: await r.json(), error: null };
@@ -464,7 +464,7 @@ async function validarPlan(pool, centro, body) {
                 const corte = (await pool.request().input('c', sql.Int, centro.id).query(`SELECT TOP 1 CONVERT(varchar(16), Corte, 120) AS Corte FROM PlanBacklogCorte WHERE ID_Centro = @c AND Error IS NULL ORDER BY ID_Corte DESC`)).recordset[0];
                 for (const d of faltan) err(vistos[d], 'fuera_del_backlog', `${d} no está en el backlog sin cuadro (corte ${corte ? corte.Corte : 'sin corte'}): o ya tiene cuadro, no está en preparación, es de otro almacén, o es nuevo y entra en el próximo corte (15 min). Revísalo con detalle_documento`);
             }
-            const stg = await enviadosAlStaging(unicos);
+            const stg = await enviadosAlStaging(unicos, centro.pais);
             if (stg.error) aviso('plan', 'staging_no_disponible', `No pude revisar el staging de rutas (${stg.error}): confirma con estado_staging que ningún documento ya se haya enviado`);
             const enStaging = {};
             stg.filas.forEach(f => { if (!enStaging[f.documento]) enStaging[f.documento] = f; });
@@ -663,13 +663,13 @@ router.get('/staging', requireCentro, conBacklog, async (req, res) => {
         if (!base || !key) return res.status(503).json({ error: 'Staging no configurado en el app (PLAN_STAGING_URL / PLAN_STAGING_KEY)' });
         const dias = Math.min(Math.max(parseInt(req.query.dias) || 7, 1), 60);
         const desde = new Date(Date.now() - dias * 86400000).toISOString();
-        const url = `${base}/rest/v1/rutas_staging?select=id,lote_id,archivo,ruta,documento,tipo,almacen_origen,estado,cuadro_docnum,error_msg,created_at,completed_at&created_at=gte.${desde}&order=id.asc&limit=5000`;
+        const url = `${base}/rest/v1/rutas_staging?select=id,lote_id,pais,archivo,ruta,documento,tipo,almacen_origen,estado,cuadro_docnum,error_msg,created_at,completed_at&created_at=gte.${desde}&order=id.asc&limit=5000`;
         const r = await fetch(url, { headers: { apikey: key, Authorization: `Bearer ${key}` } });
         if (!r.ok) throw new Error(`Supabase ${r.status}: ${(await r.text()).slice(0, 200)}`);
         const filas = await r.json();
         const lotes = {};
         for (const f of filas) {
-            const l = lotes[f.lote_id] || (lotes[f.lote_id] = { lote: f.lote_id, archivo: f.archivo, creado: f.created_at, almacenOrigen: f.almacen_origen, filas: 0, estados: {}, rutas: {}, errores: new Set(), cuadros: new Set(), documentosVacios: 0 });
+            const l = lotes[f.lote_id] || (lotes[f.lote_id] = { lote: f.lote_id, archivo: f.archivo, creado: f.created_at, pais: f.pais, almacenOrigen: f.almacen_origen, filas: 0, estados: {}, rutas: {}, errores: new Set(), cuadros: new Set(), documentosVacios: 0 });
             l.filas++; l.estados[f.estado] = (l.estados[f.estado] || 0) + 1;
             l.rutas[f.ruta] = (l.rutas[f.ruta] || 0) + 1;
             if (f.error_msg) l.errores.add(String(f.error_msg).slice(0, 120));
@@ -681,7 +681,7 @@ router.get('/staging', requireCentro, conBacklog, async (req, res) => {
         res.json({
             dias, lotes: lista,
             pendientes: { filas: pendientes.length, rutas: [...new Set(pendientes.map(f => f.ruta))], lotes: [...new Set(pendientes.map(f => f.lote_id))], documentosVacios: pendientes.filter(f => !String(f.documento || '').trim()).length },
-            nota: 'El robot procesa TODO lo pendiente; un mismo documento pendiente en dos lotes se crea dos veces y un documento vacío rompe la consulta.'
+            nota: 'El Orquestador (CREAR_CUADROS_RUTA) procesa TODO lo pendiente, cada fila en la empresa de SAP de su `pais`. Un documento que no existe en ese país, está cancelado o viene vacío queda en error con el motivo y el resto del cuadro sí se crea. Un mismo documento pendiente en dos rutas distintas entra en los dos cuadros.'
         });
     } catch (e) { fallo(res, e, 'Error al leer el staging'); }
 });

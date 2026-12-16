@@ -106,9 +106,9 @@
       </div>
       <div id="invalidBox"></div>
       <div class="row" style="justify-content:flex-end; margin-top:1rem">
-        <div class="muted" style="margin-right:auto">El robot procesa <b>todo lo pendiente</b> del staging (todos los equipos).</div>
+        <div class="muted" style="margin-right:auto">Los cuadros se crean en SAP <b id="pvPais"></b>.</div>
         <button class="btn btn-go" id="btnProcesar" onclick="procesar()">
-          <i class="bi bi-robot"></i> Procesar y correr robot
+          <i class="bi bi-play-fill"></i> Procesar y crear cuadros
         </button>
       </div>
     </div>
@@ -134,7 +134,7 @@
 </div>
 
 <script>
-let texto = null, archivoNombre = null, lotesActuales = [], pollTimer = null;
+let texto = null, archivoNombre = null, lotesActuales = [], pollTimer = null; let paisVisto = null;
 
 const $ = id => document.getElementById(id);
 
@@ -162,10 +162,11 @@ async function preview() {
     const r = await fetch('/api/cargar-rutas/preview', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ texto }) });
     const d = await r.json();
     if (!r.ok) { $('dropSub').textContent = archivoNombre || ''; return setAlert('parseAlert','err','<i class="bi bi-exclamation-triangle"></i> ' + (d.error || 'No se pudo leer la plantilla.')); }
-    if (!d.totalFilas) { $('dropSub').textContent = archivoNombre || ''; return setAlert('parseAlert','warn','No encontré filas válidas en el archivo.'); }
+    if (!d.totalFilas) { $('dropSub').textContent = archivoNombre || ''; return setAlert('parseAlert','warn','No encontré filas válidas en el archivo.' + (d.invalidas && d.invalidas.length ? ` Línea ${d.invalidas[0].linea}: ${esc(d.invalidas[0].motivo)}` : '')); }
 
     $('dropSub').textContent = archivoNombre || '';
     $('pvResumen').textContent = `${d.totalRutas} ruta(s) · ${d.totalFilas} documento(s)`;
+    paisVisto = d.pais; $('pvPais').textContent = d.paisNombre;
     const tb = $('pvTable').querySelector('tbody'); tb.innerHTML = '';
     d.rutas.forEach(x => {
       const tr = document.createElement('tr');
@@ -185,20 +186,20 @@ async function preview() {
 // ---- procesar ----
 async function procesar() {
   const resumen = $('pvResumen').textContent;
-  if (!confirm(`Se cargarán ${resumen} al staging y se correrá el robot de UiPath.\n\n¿Continuar?`)) return;
+  if (!confirm(`Se cargarán ${resumen} y se crearán los cuadros en SAP ${$('pvPais').textContent}.\n\n¿Continuar?`)) return;
   const btn = $('btnProcesar'); btn.disabled = true; const prev = btn.innerHTML; btn.innerHTML = '<span class="spin"></span> Procesando…';
   try {
     const fecha = $('fecha').value || null;
-    const r = await fetch('/api/cargar-rutas/procesar', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ texto, fecha, archivo: archivoNombre }) });
+    const r = await fetch('/api/cargar-rutas/procesar', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ texto, fecha, archivo: archivoNombre, pais: paisVisto }) });
     const d = await r.json();
     if (!r.ok) { setAlert('parseAlert','err','<i class="bi bi-x-circle"></i> ' + (d.error || 'No se pudo procesar.')); return; }
     lotesActuales = (d.lotes || []).map(l => l.lote_id);
     $('resultCard').classList.remove('hidden');
     const okRobot = !d.errorRobot;
-    const jobTxt = d.robot && d.robot.id ? ` (job #${d.robot.id})` : '';
+    const jobTxt = d.robot && d.robot.id ? ` (ejecución #${d.robot.id})` : '';
     setAlert('resultAlert', okRobot ? 'ok' : 'warn',
       `<b>${d.filasInsertadas} documento(s)</b> en ${d.totalRutas} ruta(s) cargados al staging${d.omitidas ? ` · ${d.omitidas} omitido(s)` : ''}.<br>` +
-      (okRobot ? `<i class="bi bi-robot"></i> Robot encolado${jobTxt}. ${esc(d.nota||'')}` : `<i class="bi bi-exclamation-triangle"></i> Robot NO arrancó: ${esc(d.errorRobot)}. Las rutas quedaron en staging.`));
+      (okRobot ? `<i class="bi bi-check2"></i> Creación en cola${jobTxt}. ${esc(d.nota||'')}` : `<i class="bi bi-exclamation-triangle"></i> El proceso NO arrancó: ${esc(d.errorRobot)}. Las rutas quedaron en cola; no vuelvas a subir el archivo.`));
     // sembrar tabla de estado con lo cargado
     const tb = $('stTable').querySelector('tbody'); tb.innerHTML = '';
     (d.lotes || []).forEach(l => {
