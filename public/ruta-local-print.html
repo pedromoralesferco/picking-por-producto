@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cuadro de Ruta Local</title>
+<style>
+  @page { size: letter landscape; margin: 8mm; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: Arial, Helvetica, sans-serif; font-size: 10px; color: #000; background: #f0f1f3; }
+  .toolbar { position: fixed; top: 0; left: 0; right: 0; background: #1f2937; color: #fff; padding: 10px 16px; display: flex; gap: 12px; align-items: center; z-index: 10; }
+  .toolbar button { background: #1f8a4c; color: #fff; border: none; border-radius: 6px; padding: 7px 16px; font-size: 13px; font-weight: 700; cursor: pointer; }
+  .toolbar button:disabled { background: #6b7280; cursor: default; }
+  .toolbar span { font-size: 13px; }
+  #hoja { width: 263mm; min-height: 150mm; padding: 6mm; background: #fff; margin: 60px auto 20px; box-shadow: 0 2px 12px rgba(0,0,0,.1); position: relative; }
+  .cargando { text-align: center; padding: 60px; font-size: 14px; color: #888; }
+  .cab { display: flex; justify-content: space-between; align-items: flex-start; }
+  .logo { font-size: 30px; font-weight: 800; letter-spacing: 10px; line-height: 1; }
+  .logo-sub { font-size: 11px; letter-spacing: 5px; color: #c00; font-weight: 600; }
+  .impreso { text-align: right; font-size: 9px; color: #333; }
+  .titulo { text-align: center; font-size: 15px; font-weight: 700; margin: 8px 0 0; }
+  .codigo { text-align: center; font-size: 24px; font-weight: 800; letter-spacing: 1px; }
+  .nombre { text-align: center; font-size: 12px; font-weight: 600; color: #333; }
+  .info { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 40px; margin: 10px 0 6px; font-size: 10.5px; }
+  .info div { display: flex; gap: 6px; align-items: baseline; }
+  .info b { min-width: 110px; }
+  .info .linea { flex: 1; border-bottom: 1px solid #000; min-height: 13px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+  th { background: #e5e7eb; font-size: 9px; text-align: left; padding: 4px 4px; border: 1px solid #9ca3af; }
+  td { font-size: 9px; padding: 4px 4px; border: 1px solid #9ca3af; vertical-align: top; }
+  td small { display: block; font-size: 8px; color: #444; }
+  .r { text-align: right; } .c { text-align: center; }
+  tr { page-break-inside: avoid; }
+  tfoot td { font-weight: 700; background: #f3f4f6; }
+  .firmas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 30px; margin-top: 34px; font-size: 10px; text-align: center; }
+  .firmas div { border-top: 1px solid #000; padding-top: 3px; }
+  @media print { .toolbar { display: none; } body { background: #fff; } #hoja { margin: 0; box-shadow: none; width: auto; padding: 0; } }
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <button id="btnImp" onclick="window.print()" disabled>🖨 Imprimir</button>
+  <span id="tit">Cuadro de Ruta Local</span>
+</div>
+<div id="hoja"><div class="cargando" id="msg">Cargando cuadro de ruta…</div></div>
+<script>
+  const id = parseInt(new URLSearchParams(location.search).get('id'));
+  const MESES = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+  // Fechas DATE de SQL llegan como medianoche UTC: se leen en UTC para no correr un día.
+  function fecha(d) { if (!d) return ''; const x = new Date(d); return String(x.getUTCDate()).padStart(2, '0') + '-' + MESES[x.getUTCMonth()] + '-' + x.getUTCFullYear(); }
+  function fechaHora(d) { if (!d) return ''; const x = new Date(d); return x.toLocaleDateString('es-GT') + ' ' + x.toLocaleTimeString('es-GT', { hour: '2-digit', minute: '2-digit' }); }
+  function num(n, dec) { return Number(n || 0).toLocaleString('es-GT', { minimumFractionDigits: dec || 0, maximumFractionDigits: dec || 0 }); }
+  function esc(s) { const e = document.createElement('span'); e.textContent = s == null ? '' : String(s); return e.innerHTML; }
+
+  function dato(v) { return v ? esc(v) : '<span class="linea"></span>'; }   // sin dato: línea para llenar a mano
+
+  async function cargar() {
+    if (!id) { document.getElementById('msg').textContent = 'Falta el número de ruta.'; return; }
+    try {
+      const r = await fetch('/api/rutas-locales/rutas/' + id + '/imprimir', { credentials: 'same-origin' });
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 401) { location.href = '/login'; return; }
+      if (!r.ok) throw new Error(d.error || ('Error ' + r.status));
+      pintar(d);
+      document.getElementById('btnImp').disabled = false;
+      setTimeout(() => window.print(), 300);
+    } catch (e) { document.getElementById('msg').textContent = 'Error: ' + e.message; }
+  }
+
+  function pintar(d) {
+    const g = d.ruta, P = d.pedidos;
+    const kg = P.reduce((s, x) => s + x.kg, 0), lin = P.reduce((s, x) => s + (x.lineas || 0), 0);
+    const borrador = g.estado === 'Borrador';
+    document.title = 'Cuadro de Ruta ' + g.codigo;
+    document.getElementById('tit').textContent = 'Cuadro de Ruta ' + g.codigo + (borrador ? ' (en armado)' : '');
+    const filas = P.map((x, i) => `<tr>
+        <td class="c">${i + 1}</td>
+        <td><b>${esc(x.ov)}</b>${x.forma ? '<small>' + esc(x.forma) + '</small>' : ''}</td>
+        <td>${esc(x.cliente)}${x.clienteCodigo ? '<small>' + esc(x.clienteCodigo) + '</small>' : ''}</td>
+        <td>${esc(x.telefono || '')}</td>
+        <td class="c">${fecha(x.fechaEntrega)}</td>
+        <td>${esc(x.direccion || '')}${x.municipio ? '<small>' + esc(x.municipio) + '</small>' : ''}</td>
+        <td>${esc(x.comentarios || '')}</td>
+        <td>${esc(x.asesor || '')}</td>
+        <td class="r">${num(x.kg, 1)}</td>
+        <td class="c">${num(x.lineas)}</td>
+        <td></td>
+      </tr>`).join('');
+    document.getElementById('hoja').innerHTML = `
+      <div class="cab">
+        <div><div class="logo">F E R C O</div><div class="logo-sub">C E R &Aacute; M I C A</div></div>
+        <div class="impreso">Impreso: ${fechaHora(new Date())}<br>Ruta local de tienda${borrador ? ' — todavía en armado' : ''}</div>
+      </div>
+      <div class="titulo">Cuadro de ruta local</div>
+      <div class="codigo">${esc(g.codigo)}</div>
+      ${g.nombre ? '<div class="nombre">' + esc(g.nombre) + '</div>' : ''}
+      <div class="info">
+        <div><b>Tienda:</b> ${esc(g.tienda || g.bodega)}</div>
+        <div><b>Día de salida:</b> ${g.fechaPlan ? fecha(g.fechaPlan) : '<span class="linea"></span>'}</div>
+        <div><b>Planificado por:</b> ${esc(g.creadoPor || '')}</div>
+        <div><b>Pedidos / peso:</b> ${P.length} pedidos · ${num(kg / 1000, 2)} TON</div>
+        <div><b>Proveedor:</b> ${dato(g.proveedorNombre)}</div>
+        <div><b>Placa:</b> ${dato(g.placa)}</div>
+        <div><b>Piloto:</b> ${dato(g.piloto)}</div>
+      </div>
+      <table>
+        <thead><tr>
+          <th style="width:18px">#</th><th style="width:62px">OV</th><th style="width:130px">Cliente</th><th style="width:62px">Teléfono</th>
+          <th style="width:56px">Entrega</th><th>Dirección</th><th style="width:150px">Comentarios</th><th style="width:80px">Asesor</th>
+          <th style="width:44px" class="r">Kg</th><th style="width:30px" class="c">Lín.</th><th style="width:90px">Recibido (firma)</th>
+        </tr></thead>
+        <tbody>${filas || '<tr><td colspan="11" class="c">La ruta no tiene pedidos.</td></tr>'}</tbody>
+        <tfoot><tr><td colspan="8" class="r">Total</td><td class="r">${num(kg, 1)}</td><td class="c">${num(lin)}</td><td></td></tr></tfoot>
+      </table>
+      <div class="firmas"><div>Despachó</div><div>Piloto</div><div>Encargado de tienda</div></div>`;
+  }
+  cargar();
+</script>
+</body>
+</html>
