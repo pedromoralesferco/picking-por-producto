@@ -1081,12 +1081,13 @@ router.get('/despacho/cuadro-ruta/:routeNumber/info', async (req, res) => {
         // mostramos PlacaApp (pendiente de sync) únicamente cuando SAP está vacío.
         if (!sap.Placa || String(sap.Placa).trim() === '') {
             try {
-                const appRow = await pool.request().input('rn', sql.Int, routeNumber)
+                const appRow = await pool.request().input('rn', sql.Int, routeNumber).input('pais', sql.NVarChar(10), pais)
                     .query(`SELECT TOP 1 PlacaApp, IDCamionApp, TransportistaApp, PlacaPendienteSync
-                            FROM dbo.OrderRoutePlan WHERE RouteNumber = @rn AND ID_Centro = 3`);
+                            FROM dbo.OrderRoutePlan
+                            WHERE RouteNumber = @rn AND ((@pais = 'MX' AND Pais = 'MX') OR (@pais <> 'MX' AND ID_Centro = 3))`);
                 const a = appRow.recordset[0];
                 if (a && a.PlacaPendienteSync && a.PlacaApp && String(a.PlacaApp).trim() !== '') {
-                    return res.json({ Placa: String(a.PlacaApp).trim(), Camion: a.IDCamionApp || '', Chofer: '', Transportista: a.TransportistaApp || '', Pendiente: true });
+                    return res.json({ Placa: String(a.PlacaApp).trim(), Camion: a.IDCamionApp || '', Chofer: '', Transportista: a.TransportistaApp || '', Pendiente: true, SoloApp: pais === 'MX' });
                 }
             } catch (e) { /* columnas aún no desplegadas: seguir con SAP */ }
         }
@@ -1180,6 +1181,22 @@ router.get('/despacho/cuadro-ruta/:routeNumber', async (req, res) => {
             PesoTotal: pesoTotal,
             Ocupacion: ocupacion
         };
+
+        // México: si SAP no tiene placa, se imprime la que asignaron en el app.
+        if (pais === 'MX' && !String(header.Placa || '').trim()) {
+            const a = (await pool.request().input('rn', sql.Int, routeNumber)
+                .query(`SELECT TOP 1 PlacaApp, CapacidadApp, IDCamionApp, TransportistaApp
+                        FROM dbo.OrderRoutePlan WHERE RouteNumber = @rn AND Pais = 'MX'`)).recordset[0];
+            if (a && a.PlacaApp) {
+                header.Placa = a.PlacaApp;
+                header.Transporte = header.Transporte || a.IDCamionApp;
+                header.Transportista = header.Transportista || a.TransportistaApp;
+                if (!capacidad && a.CapacidadApp) {
+                    header.Capacidad = a.CapacidadApp;
+                    header.Ocupacion = (pesoTotal / 1000) / Number(a.CapacidadApp) * 100;
+                }
+            }
+        }
 
         const lineas = result.recordset.map(r => ({
             LineId: r.LineId,

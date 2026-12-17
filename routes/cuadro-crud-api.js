@@ -16,10 +16,59 @@ function requireCrud(req, res, next) {
     return res.status(403).json({ error: 'Sin permiso para editar cuadros' });
 }
 
+// País con el que trabaja la pantalla de placas: México usa lo suyo, el resto sigue en Guatemala.
+function paisPlacas(req) {
+    const u = req.session && req.session.user;
+    return u && u.selectedPais === 'MX' ? 'MX' : 'GT';
+}
+
+// México: su @camiones tiene solo unas cuantas unidades y Logística escribe la placa a mano
+// en el cuadro, así que se suman las placas usadas en los cuadros de los últimos 90 días.
+// La misma placa aparece con y sin guiones (YR-7559-E / YR7559E): se compara sin guiones.
+async function buscarCamionesMX(q) {
+    const db = getSapDb('MX');
+    const norm = c => `REPLACE(REPLACE(UPPER(LTRIM(RTRIM(${c}))), '-', ''), ' ', '') COLLATE DATABASE_DEFAULT`;
+    const r = await getPool().request()
+        .input('q', sql.NVarChar(50), '%' + q + '%')
+        .input('qn', sql.NVarChar(50), '%' + q.toUpperCase().replace(/[-\s]/g, '') + '%')
+        .query(`
+            WITH unidades AS (
+                SELECT ${norm('c.U_Camion')} AS Clave, 0 AS Origen, CAST('20990101' AS DATETIME) AS Fecha, 0 AS Doc,
+                       LTRIM(RTRIM(c.U_Camion)) COLLATE DATABASE_DEFAULT AS Placa,
+                       CAST(c.U_Capacidad AS DECIMAL(10,2)) AS Capacidad,
+                       LTRIM(RTRIM(c.U_Proveedor)) COLLATE DATABASE_DEFAULT AS Transportista,
+                       CAST(c.U_CardCode AS NVARCHAR(50)) COLLATE DATABASE_DEFAULT AS CardCode,
+                       LTRIM(RTRIM(c.U_Piloto)) COLLATE DATABASE_DEFAULT AS Piloto,
+                       CAST(c.U_ID_Camion AS NVARCHAR(50)) COLLATE DATABASE_DEFAULT AS IDCamion
+                FROM [server-sql].[${db}].dbo.[@CAMIONES] c WITH (NOLOCK)
+                WHERE LTRIM(RTRIM(ISNULL(c.U_Camion, ''))) <> ''
+                UNION ALL
+                SELECT ${norm('e.U_Placa')}, 1, e.CreateDate, e.DocNum,
+                       LTRIM(RTRIM(e.U_Placa)) COLLATE DATABASE_DEFAULT,
+                       TRY_CAST(e.U_Capacidad AS DECIMAL(10,2)),
+                       p.CardName COLLATE DATABASE_DEFAULT,
+                       CAST(e.U_CardCode AS NVARCHAR(50)) COLLATE DATABASE_DEFAULT,
+                       LTRIM(RTRIM(e.U_Chofer)) COLLATE DATABASE_DEFAULT,
+                       CAST(e.U_ID_Camion AS NVARCHAR(50)) COLLATE DATABASE_DEFAULT
+                FROM [server-sql].[${db}].dbo.[@CUADRO_RUTA_E] e WITH (NOLOCK)
+                LEFT JOIN [server-sql].[${db}].dbo.OCRD p WITH (NOLOCK) ON p.CardCode = e.U_CardCode
+                WHERE LTRIM(RTRIM(ISNULL(e.U_Placa, ''))) <> '' AND e.CreateDate >= DATEADD(DAY, -90, GETDATE())
+            ), unicas AS (
+                SELECT *, ROW_NUMBER() OVER (PARTITION BY Clave ORDER BY Origen, Fecha DESC, Doc DESC) AS rn FROM unidades
+            )
+            SELECT TOP 25 Placa, NULLIF(Capacidad, 0) AS Capacidad, Transportista, CardCode, Piloto, IDCamion
+            FROM unicas
+            WHERE rn = 1 AND (@q = '%%' OR Placa LIKE @q OR Transportista LIKE @q OR Piloto LIKE @q
+                              OR (@qn <> '%%' AND Clave LIKE @qn))
+            ORDER BY Placa`);
+    return r.recordset;
+}
+
 // GET /api/cuadro/camiones/buscar?q= — búsqueda formateada contra @camiones (SAP)
 router.get('/camiones/buscar', requireCrud, async (req, res) => {
     try {
         const q = String(req.query.q || '').trim();
+        if (paisPlacas(req) === 'MX') return res.json(await buscarCamionesMX(q));
         const db = getSapDb('GT');
         const reqS = getPool().request().input('q', sql.NVarChar(50), '%' + q + '%');
         const r = await reqS.query(`
@@ -60,7 +109,8 @@ router.post('/:routeNumber/placa', requireCrud, async (req, res) => {
         // SAP = fuente de la verdad: si el cuadro YA tiene placa en SAP, no se
         // reasigna desde el app (idempotente, respeta SAP). Solo se puede asignar
         // cuando SAP está vacío (rellenar el hueco).
-        const db = getSapDb('GT');
+        const pais = paisPlacas(req);
+        const db = getSapDb(pais);
         const sapChk = await pool.request().input('rn', sql.Int, rn)
             .query(`SELECT TOP 1 LTRIM(RTRIM(ISNULL(U_Placa,''))) AS Placa
                     FROM [server-sql].[${db}].dbo.[@CUADRO_RUTA_E] WITH (NOLOCK)
@@ -75,12 +125,15 @@ router.post('/:routeNumber/placa', requireCrud, async (req, res) => {
             .input('cap', sql.Decimal(10, 2), capacidad)
             .input('idc', sql.NVarChar(30), idCamion)
             .input('tr', sql.NVarChar(100), transportista)
+            .input('pais', sql.NVarChar(10), pais)
             .query(`
                 UPDATE OrderRoutePlan
                 SET PlacaApp = @placa, CapacidadApp = @cap, IDCamionApp = @idc,
                     TransportistaApp = @tr, PlacaPendienteSync = 1
-                WHERE RouteNumber = @rn AND ID_Centro = 3 AND Pais = 'GT'`);
-        if (upd.rowsAffected[0] === 0) return res.status(404).json({ error: 'Cuadro no encontrado en Escuintla' });
+                WHERE RouteNumber = @rn AND Pais = @pais AND (@pais = 'MX' OR ID_Centro = 3)`);
+        if (upd.rowsAffected[0] === 0) return res.status(404).json({ error: pais === 'MX' ? 'Cuadro no encontrado en México' : 'Cuadro no encontrado en Escuintla' });
+        // La cola de ediciones escribe en el SAP de Guatemala: la placa de México queda solo en el app.
+        if (pais === 'MX') return res.json({ ok: true, placa, pendienteSync: false, soloApp: true });
         const autor = (req.session.user && (req.session.user.nombre || req.session.user.usuario)) || 'Sistema';
         await pool.request()
             .input('rn', sql.Int, rn)

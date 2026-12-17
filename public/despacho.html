@@ -1622,7 +1622,7 @@
                 const info = await fetchPlaca(routeNumber);
                 if (info.Placa && String(info.Placa).trim() !== '') {
                     if (info.Pendiente) {
-                        el.innerHTML = info.Placa + ' <span style="font-size:0.72rem;font-weight:600;">(pendiente SAP)</span>';
+                        el.innerHTML = info.Placa + ' <span style="font-size:0.72rem;font-weight:600;">' + (info.SoloApp ? '(solo en la app)' : '(pendiente SAP)') + '</span>';
                         el.classList.add('placa-pendiente');
                     } else {
                         el.textContent = info.Placa;
