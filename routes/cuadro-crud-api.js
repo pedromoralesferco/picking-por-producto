@@ -97,7 +97,7 @@ router.post('/:routeNumber/placa', requireCrud, async (req, res) => {
 
 // ── Helpers ──────────────────────────────────────────────
 
-// Busca un doc (OV/TR) en SAP/Lisa: tipo, cliente, líneas, en preparación.
+// Busca un doc (OV/TR/RMA) en SAP/Lisa: tipo, cliente, líneas, en preparación.
 async function lookupDoc(pool, docRaw, tipoForzado) {
     const forzar = (tipoForzado === 'OV' || tipoForzado === 'TR' || tipoForzado === 'RMA') ? tipoForzado : null;
     const num = parseInt(String(docRaw).replace(/\D/g, ''));
@@ -132,6 +132,23 @@ async function lookupDoc(pool, docRaw, tipoForzado) {
                 out.enPrepa = String(tr.recordset[0].Estado2 || '').trim() === '03';
             }
         } catch (e) { console.error('lookupDoc TR:', e.message); }
+    }
+    // RMA = llamada de servicio (OSCL). Misma vista que usa SP_AddDocToCuadroApp, que solo agrega las abiertas.
+    // Solo si se pide el tipo: un número corto podría coincidir con otra cosa.
+    if (forzar === 'RMA') {
+        const r = await pool.request().input('d', sql.Int, num).query(`
+            SELECT MAX(CustmrName) AS Cliente, MAX([Status]) AS Estado, COUNT(DISTINCT LineNum) AS Lineas,
+                   SUM(RMAQty) AS Pedido, SUM(ShippedQty) AS Enviado, SUM(CASE WHEN OpenQty > 0 THEN 1 ELSE 0 END) AS Abiertas
+            FROM [server-sql].[${db}].dbo.NWR_RMASTATUS WITH (NOLOCK)
+            WHERE CallId = @d AND ItemCode IS NOT NULL`);
+        const x = r.recordset[0];
+        out.tipo = 'RMA';
+        if (x && x.Lineas > 0) {
+            out.encontrado = true; out.cliente = x.Cliente || null; out.lineas = x.Lineas;
+            out.enPrepa = x.Estado === 'O'; out.cerrado = x.Estado !== 'O';
+            out.pedido = Number(x.Pedido) || 0; out.enviado = Number(x.Enviado) || 0;
+            out.yaEnviado = !x.Abiertas;   // Lisa ya registra como enviadas todas sus líneas
+        }
     }
     if (!out.tipo && forzar) out.tipo = forzar;
     // líneas desde Lisa

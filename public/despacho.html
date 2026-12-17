@@ -1752,6 +1752,7 @@
                 const res = await fetch('/api/cuadro/doc-lookup?doc=' + encodeURIComponent(num) + (tipo ? '&tipo=' + tipo : ''));
                 const info = await res.json();
                 if (!info.tipo || !info.encontrado) { prev.innerHTML = '<span class="warn">No se encontró ese documento en SAP.</span>'; return; }
+                if (info.cerrado) { prev.innerHTML = '<span class="warn">El ' + esc(info.tipo) + ' ' + esc(num) + ' ya está cerrado en SAP: no se puede agregar.</span>'; return; }
                 const dtipo = info.tipo;
                 const key = docKey(num, dtipo);
                 if (editDocsActuales.some(d => docKey(d.OV_Number, d.DocType) === key) && !editQuitar.has(key)) { prev.innerHTML = '<span class="warn">Ese documento ya está en el cuadro.</span>'; return; }
@@ -1760,6 +1761,7 @@
                 let nota = '';
                 if (info.enCuadroApp && info.enCuadroApp !== editRN) nota = ' Se moverá desde el cuadro ' + info.enCuadroApp + ' (con su avance).';
                 else if (!info.enPrepa) nota = ' Aviso: no está en preparación (U_Estado2≠03).';
+                if (info.yaEnviado) nota += ' Ojo: Lisa ya registra ' + info.enviado + ' de ' + info.pedido + ' unidades enviadas; confirma que haya que mandarlo otra vez.';
                 prev.innerHTML = '<span' + (nota ? ' class="warn"' : '') + '>Agregado: ' + esc(dtipo) + ' ' + esc(num) + '.' + esc(nota) + '</span>';
                 numEl.value = '';
                 renderEditDocsList();
