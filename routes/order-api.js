@@ -26,6 +26,35 @@ async function openQueryEnLotes(pool, nums, armarSql, porLote = 600) {
     return out;
 }
 
+// Lo que quedó sin pickear de un pedido ya finalizado en el app. Al finalizar la ruta o
+// cerrar un pedido a la fuerza el app pone CantidadPendiente = 0 y Lisa deja Picked en 0 al
+// cerrar la línea, así que la fuente es SAP: Lisa crea la entrega al cerrar el picking y lo
+// que no se pickeó sigue abierto en la OV (RDR1.OpenQty) o en el TR (WTQ1.OpenQty).
+// items: [{ key, doc, tipo, product, cantidad }] → Map key → pendiente (> 0), por artículo.
+async function pendienteSAP(pool, pais, items) {
+    const out = new Map();
+    const sapDb = getSapDb(pais);
+    const grupos = [['OV', 'ORDR', 'RDR1', i => i.tipo === 'OV'], ['TR', 'OWTQ', 'WTQ1', i => ['TR', 'RESURTIDO'].includes(i.tipo)]];
+    for (const [, cab, lin, es] of grupos) {
+        const sel = items.filter(es);
+        const nums = [...new Set(sel.map(i => parseInt(i.doc)).filter(n => !isNaN(n)))];
+        if (!nums.length) continue;
+        const rows = await openQueryEnLotes(pool, nums, lista => `
+            SELECT h.DocNum, l.ItemCode, SUM(l.OpenQty) AS Abierto
+            FROM ${sapDb}.dbo.${cab} h WITH (NOLOCK)
+            JOIN ${sapDb}.dbo.${lin} l WITH (NOLOCK) ON l.DocEntry = h.DocEntry
+            WHERE h.DocNum IN (${lista}) AND h.CANCELED = 'N'
+            GROUP BY h.DocNum, l.ItemCode`);
+        const abierto = new Map(rows.map(r => [r.DocNum + '|' + String(r.ItemCode).trim(), Number(r.Abierto) || 0]));
+        for (const i of sel) {
+            const a = abierto.get(parseInt(i.doc) + '|' + String(i.product).trim()) || 0;
+            const p = Math.min(Number(i.cantidad) || 0, a);
+            if (p > 0) out.set(i.key, p);
+        }
+    }
+    return out;
+}
+
 // Facturas FEL por OV (sin caché: una OV puede facturarse de nuevo o anularse una factura;
 // con OPENQUERY la consulta ya es rápida).
 async function facturasDeOVs(pool, ovs) {
@@ -1104,6 +1133,30 @@ router.get('/despacho/rutas/:id/documentos', async (req, res) => {
                         console.error('CerradaSinPase (ORDR) no disponible:', e.message);
                     }
                 })(),
+                // Pedidos finalizados en el app con líneas que no se pickearon (abiertas en SAP).
+                (async () => {
+                    try {
+                        const fin = docs.filter(d => d.Estado === 'Finalizado' && ['OV', 'TR', 'RESURTIDO'].includes(d.DocType));
+                        if (!fin.length) return;
+                        const rq = pool.request();
+                        const inP = fin.map((d, i) => { rq.input('op' + i, sql.Int, d.ID_OrderPicking); return '@op' + i; }).join(',');
+                        const tr = await rq.query(`
+                            SELECT ID_OrderPicking, InternIdProduct AS Product, MAX(Cantidad) AS Cantidad
+                            FROM OrderPickingTask WHERE ID_OrderPicking IN (${inP}) AND ISNULL(Estado, '') <> 'Quitado'
+                            GROUP BY ID_OrderPicking, InternIdProduct`);
+                        const porOp = new Map(fin.map(d => [d.ID_OrderPicking, d]));
+                        const items = tr.recordset.map(x => { const d = porOp.get(x.ID_OrderPicking);
+                            return { key: x.ID_OrderPicking + '|' + x.Product, doc: d.OV_Number, tipo: d.DocType, product: x.Product, cantidad: x.Cantidad }; });
+                        const pend = await pendienteSAP(pool, pais, items);
+                        for (const [k, p] of pend) {
+                            const d = porOp.get(parseInt(k));
+                            d.LineasPendientes = (d.LineasPendientes || 0) + 1;
+                            d.UnidadesPendientes = (d.UnidadesPendientes || 0) + p;
+                        }
+                    } catch (e) {
+                        console.error('Pendientes en SAP no disponibles:', e.message);
+                    }
+                })(),
                 // OC del cliente en PDF, adjuntada en Escalamientos. Se cruza por número de
                 // documento y tipo (OV↔OV, TR↔TR/RESURTIDO). Solo metadatos.
                 (async () => {
@@ -1236,7 +1289,19 @@ router.get('/despacho/rutas/:id/documentos/:idOrderPicking/productos', async (re
                     CASE WHEN MAX(CantidadPendiente) = 0 THEN 1 ELSE 0 END,
                     InternIdProduct
             `);
-        res.json(result.recordset);
+        const productos = result.recordset;
+        // Pedido ya finalizado: lo que sigue abierto en SAP es lo que no se pickeó.
+        try {
+            const cab = await pool.request().input('op', sql.Int, parseInt(req.params.idOrderPicking))
+                .query(`SELECT OV_Number, DocType, Pais, Estado FROM OrderPickingManagement WHERE ID_OrderPicking = @op`);
+            const d = cab.recordset[0];
+            if (d && d.Estado === 'Finalizado' && productos.length) {
+                const pend = await pendienteSAP(pool, d.Pais || 'GT', productos.map(p => ({ key: p.Product, doc: d.OV_Number, tipo: d.DocType, product: p.Product, cantidad: p.Cantidad })));
+                productos.forEach(p => { p.PendienteSAP = pend.get(p.Product) || 0; });
+                productos.sort((a, b) => (b.PendienteSAP > 0) - (a.PendienteSAP > 0));
+            }
+        } catch (e) { console.error('Pendientes en SAP (productos) no disponibles:', e.message); }
+        res.json(productos);
     } catch (err) {
         console.error('GET despacho order productos error:', err);
         res.status(500).json({ error: 'Error interno' });

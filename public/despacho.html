@@ -767,6 +767,14 @@
         }
 
         .prod-qty.done { color: var(--success); }
+        /* Líneas que no se pickearon (siguen abiertas en SAP con el pedido ya finalizado) */
+        .prod-row.no-pick { background: #fff4f2; }
+        .prod-row.no-pick .prod-name { color: #8e1d1d; }
+        .prod-icon.no-pick, .prod-qty.no-pick { color: #c62828; }
+        .pend-tag { flex-shrink: 0; font-size: 0.6rem; font-weight: 800; letter-spacing: 0.02em; color: #fff; background: #c62828; border-radius: 4px; padding: 0.05rem 0.35rem; }
+        .pend-tag.parcial { background: #e65100; }
+        .doc-card.con-pendientes { border-left: 4px solid #e65100; }
+        .doc-pend { color: #c62828; font-weight: 700; }
 
         .loading-detail {
             text-align: center;
@@ -1407,14 +1415,14 @@
             const marcadoRm = editMode && editQuitar.has(docKey(d.OV_Number, d.DocType));
 
             return `
-                <div class="doc-card ${marcadoRm ? 'rm-marked' : ''} ${d.CerradaSinPase && !d.PaseGenerado ? 'cerrada-sin-pase' : ''}">
+                <div class="doc-card ${marcadoRm ? 'rm-marked' : ''} ${d.CerradaSinPase && !d.PaseGenerado ? 'cerrada-sin-pase' : ''} ${d.LineasPendientes ? 'con-pendientes' : ''}">
                     <div class="doc-card-header" onclick="toggleDocOrder(${d.ID_OrderPicking})">
                         <div class="doc-icon ${isDone ? 'done' : 'pending'}">
                             <i class="bi bi-${isDone ? 'check-circle-fill' : 'circle'}"></i>
                         </div>
                         <div class="doc-info">
                             <div class="doc-name">${esc(d.OV_Number)} <span style="font-size:0.72rem;color:#999;font-weight:400">(${esc(d.DocType)})</span></div>
-                            <div class="doc-meta">${linTotal} lineas · ${linFin}/${linTotal} completadas${d.OperarioNombre ? ' · <strong style="color:var(--success)">' + esc(d.OperarioNombre) + '</strong>' : ''}</div>
+                            <div class="doc-meta">${linTotal} lineas · ${d.LineasPendientes ? `<span class="doc-pend" title="Siguen abiertas en SAP: no se pickearon"><i class="bi bi-exclamation-triangle-fill"></i> ${d.LineasPendientes} sin pickear (${formatNum(d.UnidadesPendientes || 0)} unid.)</span>` : linFin + '/' + linTotal + ' completadas'}${d.OperarioNombre ? ' · <strong style="color:var(--success)">' + esc(d.OperarioNombre) + '</strong>' : ''}</div>
                         </div>
                         <div class="doc-right">
                             <div class="doc-weight">${formatNum(d.PesoTotal || 0)} kg</div>
@@ -1535,17 +1543,24 @@
                 const productos = await res.json();
 
                 el.innerHTML = productos.map(p => {
-                    const pDone = p.Estado === 'Finalizado';
                     const totalQ = Number(p.Cantidad) || 0;
-                    const pickedQ = Math.max(0, totalQ - (Number(p.CantidadPendiente) || 0));
+                    // Pedido finalizado: lo abierto en SAP es lo que no se pickeó (el app pone el pendiente en 0 al cerrar).
+                    const pendSap = Number(p.PendienteSAP) || 0;
+                    const pickedQ = p.PendienteSAP != null ? Math.max(0, totalQ - pendSap) : Math.max(0, totalQ - (Number(p.CantidadPendiente) || 0));
+                    const noPick = pendSap > 0;
+                    const pDone = p.Estado === 'Finalizado' && !noPick;
                     const qty = pickedQ + '/' + totalQ;
+                    const tag = !noPick ? '' : pickedQ === 0
+                        ? '<span class="pend-tag" title="Sigue abierto en SAP: no se pickeó">NO PICKEADO</span>'
+                        : `<span class="pend-tag parcial" title="Sigue abierto en SAP: faltaron ${formatNum(pendSap)}">FALTAN ${formatNum(pendSap)}</span>`;
                     return `
-                        <div class="prod-row ${p.Verificado ? 'verificado' : ''}">
-                            <div class="prod-icon ${pDone ? 'done' : 'pending'}">
-                                <i class="bi bi-${pDone ? 'check-circle-fill' : 'circle'}"></i>
+                        <div class="prod-row ${p.Verificado ? 'verificado' : ''} ${noPick ? 'no-pick' : ''}">
+                            <div class="prod-icon ${noPick ? 'no-pick' : pDone ? 'done' : 'pending'}">
+                                <i class="bi bi-${noPick ? 'exclamation-triangle-fill' : pDone ? 'check-circle-fill' : 'circle'}"></i>
                             </div>
                             <div class="prod-name" title="${esc(p.ProductName || '')}">${esc(p.Product)} — ${esc(p.ProductName || '')}</div>
-                            <div class="prod-qty ${pDone ? 'done' : ''}">${qty}</div>
+                            ${tag}
+                            <div class="prod-qty ${noPick ? 'no-pick' : pDone ? 'done' : ''}">${qty}</div>
                             <label class="qc-check" title="Verificar (control de calidad)">
                                 <input type="checkbox" ${p.Verificado ? 'checked' : ''} data-op="${idOrderPicking}" data-prod="${esc(p.Product)}" onchange="verificarLineaOrder(this)">
                                 <span></span>
