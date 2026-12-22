@@ -767,7 +767,7 @@
         }
 
         .prod-qty.done { color: var(--success); }
-        /* Líneas que no se pickearon (siguen abiertas en SAP con el pedido ya finalizado) */
+        /* Líneas que no se pickearon (Lisa las tiene por pickear con el pedido ya finalizado) */
         .prod-row.no-pick { background: #fff4f2; }
         .prod-row.no-pick .prod-name { color: #8e1d1d; }
         .prod-icon.no-pick, .prod-qty.no-pick { color: #c62828; }
@@ -1420,7 +1420,7 @@
                         </div>
                         <div class="doc-info">
                             <div class="doc-name">${esc(d.OV_Number)} <span style="font-size:0.72rem;color:#999;font-weight:400">(${esc(d.DocType)})</span></div>
-                            <div class="doc-meta">${linTotal} lineas · ${d.LineasPendientes ? `<span class="doc-pend" title="Siguen abiertas en SAP: no se pickearon"><i class="bi bi-exclamation-triangle-fill"></i> ${d.LineasPendientes} sin pickear (${formatNum(d.UnidadesPendientes || 0)} unid.)</span>` : linFin + '/' + linTotal + ' completadas'}${d.OperarioNombre ? ' · <strong style="color:var(--success)">' + esc(d.OperarioNombre) + '</strong>' : ''}</div>
+                            <div class="doc-meta">${linTotal} lineas · ${d.LineasPendientes ? `<span class="doc-pend" title="Según Lisa, quedaron sin pickear"><i class="bi bi-exclamation-triangle-fill"></i> ${d.LineasPendientes} sin pickear (${formatNum(d.UnidadesPendientes || 0)} unid.)</span>` : linFin + '/' + linTotal + ' completadas'}${d.OperarioNombre ? ' · <strong style="color:var(--success)">' + esc(d.OperarioNombre) + '</strong>' : ''}</div>
                         </div>
                         <div class="doc-right">
                             <div class="doc-weight">${formatNum(d.PesoTotal || 0)} kg</div>
@@ -1542,7 +1542,7 @@
 
                 el.innerHTML = productos.map(p => {
                     const totalQ = Number(p.Cantidad) || 0;
-                    // Pedido finalizado: lo abierto en SAP es lo que no se pickeó (el app pone el pendiente en 0 al cerrar).
+                    // Pedido finalizado: lo que Lisa tiene por pickear es lo que no se pickeó (el app pone el pendiente en 0 al cerrar).
                     const pendSap = Number(p.PendienteSAP) || 0;
                     const pickedQ = p.PendienteSAP != null ? Math.max(0, totalQ - pendSap) : Math.max(0, totalQ - (Number(p.CantidadPendiente) || 0));
                     const noPick = pendSap > 0;
@@ -1554,7 +1554,7 @@
                                 <i class="bi bi-${noPick ? 'exclamation-triangle-fill' : pDone ? 'check-circle-fill' : 'circle'}"></i>
                             </div>
                             <div class="prod-name" title="${esc(p.ProductName || '')}">${esc(p.Product)} — ${esc(p.ProductName || '')}</div>
-                            <div class="prod-qty ${noPick ? 'no-pick' : pDone ? 'done' : ''}"${noPick ? ` title="Sigue abierto en SAP: faltaron ${formatNum(pendSap)}"` : ''}>${qty}</div>
+                            <div class="prod-qty ${noPick ? 'no-pick' : pDone ? 'done' : ''}"${noPick ? ` title="Según Lisa faltaron ${formatNum(pendSap)} por pickear"` : ''}>${qty}</div>
                             <label class="qc-check" title="Verificar (control de calidad)">
                                 <input type="checkbox" ${p.Verificado ? 'checked' : ''} data-op="${idOrderPicking}" data-prod="${esc(p.Product)}" onchange="verificarLineaOrder(this)">
                                 <span></span>

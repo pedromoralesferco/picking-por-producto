@@ -26,29 +26,38 @@ async function openQueryEnLotes(pool, nums, armarSql, porLote = 600) {
     return out;
 }
 
-// Lo que quedó sin pickear de un pedido ya finalizado en el app. Al finalizar la ruta o
-// cerrar un pedido a la fuerza el app pone CantidadPendiente = 0 y Lisa deja Picked en 0 al
-// cerrar la línea, así que la fuente es SAP: Lisa crea la entrega al cerrar el picking y lo
-// que no se pickeó sigue abierto en la OV (RDR1.OpenQty) o en el TR (WTQ1.OpenQty).
+// Lo que quedó sin pickear de un pedido ya finalizado en el app. Al finalizar la ruta o cerrar
+// un pedido a la fuerza el app pone CantidadPendiente = 0, así que la fuente es Lisa: en la línea
+// abierta, ToPick (OV) / QtyToPick (TR) = abierto − pickeado. NO se usa lo abierto en SAP: lo
+// pickeado sigue abierto en SAP hasta que el despacho genera la entrega (ruta Lista para Carga).
+// Una línea cerrada en Lisa ya salió (o se cerró) y no cuenta.
 // items: [{ key, doc, tipo, product, cantidad }] → Map key → pendiente (> 0), por artículo.
 async function pendienteSAP(pool, pais, items) {
     const out = new Map();
-    const sapDb = getSapDb(pais);
-    const grupos = [['OV', 'ORDR', 'RDR1', i => i.tipo === 'OV'], ['TR', 'OWTQ', 'WTQ1', i => ['TR', 'RESURTIDO'].includes(i.tipo)]];
-    for (const [, cab, lin, es] of grupos) {
+    const lisa = getLisaDb(pais);
+    const grupos = [
+        [i => i.tipo === 'OV', lista => `
+            SELECT c.IDAccountableOrder AS Doc, LTRIM(RTRIM(p.InternIdProduct)) AS Item, SUM(l.ToPick) AS Falta
+            FROM ${lisa}.dbo.CustomerOrder c WITH (NOLOCK)
+            JOIN ${lisa}.dbo.CustomerOrderLine l WITH (NOLOCK) ON l.IDCustomerOrder = c.IDCustomerOrder
+            JOIN ${lisa}.dbo.Product p WITH (NOLOCK) ON p.IDProduct = l.IDProduct
+            WHERE c.IDAccountableOrder IN (${lista}) AND l.LineStatus = 'O' AND l.ToPick > 0
+            GROUP BY c.IDAccountableOrder, LTRIM(RTRIM(p.InternIdProduct))`],
+        [i => ['TR', 'RESURTIDO'].includes(i.tipo), lista => `
+            SELECT r.DocNum AS Doc, LTRIM(RTRIM(p.InternIdProduct)) AS Item, SUM(l.QtyToPick) AS Falta
+            FROM ${lisa}.dbo.TransferRequest r WITH (NOLOCK)
+            JOIN ${lisa}.dbo.TransferRequestLines l WITH (NOLOCK) ON l.IDTransferRequest = r.IDTransferRequest
+            JOIN ${lisa}.dbo.Product p WITH (NOLOCK) ON p.IDProduct = l.IDProduct
+            WHERE r.DocNum IN (${lista}) AND l.LineStatus = 'O' AND l.QtyToPick > 0
+            GROUP BY r.DocNum, LTRIM(RTRIM(p.InternIdProduct))`]];
+    for (const [es, armar] of grupos) {
         const sel = items.filter(es);
         const nums = [...new Set(sel.map(i => parseInt(i.doc)).filter(n => !isNaN(n)))];
         if (!nums.length) continue;
-        const rows = await openQueryEnLotes(pool, nums, lista => `
-            SELECT h.DocNum, l.ItemCode, SUM(l.OpenQty) AS Abierto
-            FROM ${sapDb}.dbo.${cab} h WITH (NOLOCK)
-            JOIN ${sapDb}.dbo.${lin} l WITH (NOLOCK) ON l.DocEntry = h.DocEntry
-            WHERE h.DocNum IN (${lista}) AND h.CANCELED = 'N'
-            GROUP BY h.DocNum, l.ItemCode`);
-        const abierto = new Map(rows.map(r => [r.DocNum + '|' + String(r.ItemCode).trim(), Number(r.Abierto) || 0]));
+        const rows = await openQueryEnLotes(pool, nums, armar);
+        const falta = new Map(rows.map(r => [parseInt(r.Doc) + '|' + String(r.Item), Number(r.Falta) || 0]));
         for (const i of sel) {
-            const a = abierto.get(parseInt(i.doc) + '|' + String(i.product).trim()) || 0;
-            const p = Math.min(Number(i.cantidad) || 0, a);
+            const p = Math.min(Number(i.cantidad) || 0, falta.get(parseInt(i.doc) + '|' + String(i.product).trim()) || 0);
             if (p > 0) out.set(i.key, p);
         }
     }
@@ -1133,7 +1142,7 @@ router.get('/despacho/rutas/:id/documentos', async (req, res) => {
                         console.error('CerradaSinPase (ORDR) no disponible:', e.message);
                     }
                 })(),
-                // Pedidos finalizados en el app con líneas que no se pickearon (abiertas en SAP).
+                // Pedidos finalizados en el app con líneas que no se pickearon (según Lisa).
                 (async () => {
                     try {
                         const fin = docs.filter(d => d.Estado === 'Finalizado' && ['OV', 'TR', 'RESURTIDO'].includes(d.DocType));
@@ -1154,7 +1163,7 @@ router.get('/despacho/rutas/:id/documentos', async (req, res) => {
                             d.UnidadesPendientes = (d.UnidadesPendientes || 0) + p;
                         }
                     } catch (e) {
-                        console.error('Pendientes en SAP no disponibles:', e.message);
+                        console.error('Pendientes de picking (Lisa) no disponibles:', e.message);
                     }
                 })(),
                 // OC del cliente en PDF, adjuntada en Escalamientos. Se cruza por número de
@@ -1290,7 +1299,7 @@ router.get('/despacho/rutas/:id/documentos/:idOrderPicking/productos', async (re
                     InternIdProduct
             `);
         const productos = result.recordset;
-        // Pedido ya finalizado: lo que sigue abierto en SAP es lo que no se pickeó.
+        // Pedido ya finalizado: lo que Lisa tiene por pickear en la línea abierta es lo que no se pickeó.
         try {
             const cab = await pool.request().input('op', sql.Int, parseInt(req.params.idOrderPicking))
                 .query(`SELECT OV_Number, DocType, Pais, Estado FROM OrderPickingManagement WHERE ID_OrderPicking = @op`);
@@ -1300,7 +1309,7 @@ router.get('/despacho/rutas/:id/documentos/:idOrderPicking/productos', async (re
                 productos.forEach(p => { p.PendienteSAP = pend.get(p.Product) || 0; });
                 productos.sort((a, b) => (b.PendienteSAP > 0) - (a.PendienteSAP > 0));
             }
-        } catch (e) { console.error('Pendientes en SAP (productos) no disponibles:', e.message); }
+        } catch (e) { console.error('Pendientes de picking (Lisa, productos) no disponibles:', e.message); }
         res.json(productos);
     } catch (err) {
         console.error('GET despacho order productos error:', err);
