@@ -106,9 +106,10 @@
   .grupo-pie button.fin:hover { background:#17703d; color:#fff; } .grupo-pie button.fin:disabled { background:#c9cdd2; cursor:not-allowed; }
   .transp { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:0.4rem; padding:0.5rem 0.75rem; background:#fafbfc; border-top:1px solid #f0f1f3; }
   .transp label { font-size:0.65rem; font-weight:800; color:#8a8f98; text-transform:uppercase; letter-spacing:0.04em; display:block; min-width:0; grid-column:span 3; }
-  .transp label.prov { grid-column:span 4; }
-  .transp label.flete { grid-column:span 2; }
-  .transp select, .transp input { width:100%; margin-top:0.12rem; border:1px solid #d9dce0; border-radius:6px; padding:0.35rem 0.4rem; font-family:inherit; font-size:0.8rem; font-weight:600; color:#222; background:#fff; }
+  .transp label.prov, .transp label.todo { grid-column:1 / -1; }
+  .transp select, .transp input, .transp textarea { width:100%; margin-top:0.12rem; border:1px solid #d9dce0; border-radius:6px; padding:0.35rem 0.4rem; font-family:inherit; font-size:0.8rem; font-weight:600; color:#222; background:#fff; }
+  .transp textarea { resize:vertical; min-height:2.4rem; font-weight:500; }
+  .transp.fijo b.coment { font-weight:500; white-space:pre-wrap; }
   .transp .pide { border-color:#e0a100; background:#fffbf0; }
   .transp.fijo b { display:block; margin-top:0.12rem; font-size:0.8rem; font-weight:600; color:#222; text-transform:none; letter-spacing:0; }
   .sap { font-size:0.75rem; font-weight:600; color:#6b7078; padding:0.15rem 0.75rem 0.4rem; }
@@ -414,12 +415,15 @@
   // Finalizada y completa = cerrada. Se abre solo si le falta un dato o si SAP la rechazó.
   function cerrada(g) { return g.estado !== 'Borrador' && (!!g.cuadro || (!!g.proveedorCodigo && !!g.placa && !!g.piloto && !g.sapError)); }
   function transporteHTML(g) {
-    if (cerrada(g)) return `<div class="transp fijo" data-transp="${g.id}"><label class="prov">Proveedor<b>${esc(g.proveedorNombre || '')}</b></label><label class="flete">Valor flete<b>${g.valorFlete == null ? '—' : 'Q ' + monto(g.valorFlete)}</b></label><label>Placa<b>${esc(g.placa || '')}</b></label><label>Nombre del piloto<b>${esc(g.piloto || '')}</b></label></div>`;
+    const q = v => v == null ? '—' : 'Q ' + monto(v);
+    if (cerrada(g)) return `<div class="transp fijo" data-transp="${g.id}"><label class="prov">Proveedor<b>${esc(g.proveedorNombre || '')}</b></label><label>Valor flete<b>${q(g.valorFlete)}</b></label><label>Valor cuadrillas<b>${q(g.valorCuadrilla)}</b></label><label>Placa<b>${esc(g.placa || '')}</b></label><label>Nombre del piloto<b>${esc(g.piloto || '')}</b></label>${g.comentario ? `<label class="todo">Comentarios<b class="coment">${esc(g.comentario)}</b></label>` : ''}</div>`;
     return `<div class="transp" data-transp="${g.id}">
       <label class="prov">Proveedor<select data-c="proveedor" class="${g.proveedorCodigo ? '' : 'pide'}" onchange="guardarTransp(${g.id}, 'proveedor', this.value)">${opcionesProv(g)}</select></label>
-      <label class="flete">Valor flete (Q)<input data-c="flete" inputmode="decimal" maxlength="14" autocomplete="off" placeholder="0.00" value="${monto(g.valorFlete)}" onchange="guardarTransp(${g.id}, 'flete', this.value)"></label>
+      <label>Valor flete (Q)<input data-c="flete" inputmode="decimal" maxlength="14" autocomplete="off" placeholder="0.00" value="${monto(g.valorFlete)}" onchange="guardarTransp(${g.id}, 'flete', this.value)"></label>
+      <label>Valor cuadrillas (Q)<input data-c="cuadrilla" inputmode="decimal" maxlength="14" autocomplete="off" placeholder="0.00" value="${monto(g.valorCuadrilla)}" onchange="guardarTransp(${g.id}, 'cuadrilla', this.value)"></label>
       <label>Placa<input data-c="placa" class="${g.placa ? '' : 'pide'}" maxlength="20" autocomplete="off" value="${esc(g.placa || '')}" onchange="guardarTransp(${g.id}, 'placa', this.value)"></label>
-      <label>Nombre del piloto<input data-c="piloto" class="${g.piloto ? '' : 'pide'}" maxlength="50" autocomplete="off" value="${esc(g.piloto || '')}" onchange="guardarTransp(${g.id}, 'piloto', this.value)"></label></div>`;
+      <label>Nombre del piloto<input data-c="piloto" class="${g.piloto ? '' : 'pide'}" maxlength="50" autocomplete="off" value="${esc(g.piloto || '')}" onchange="guardarTransp(${g.id}, 'piloto', this.value)"></label>
+      <label class="todo">Comentarios<textarea data-c="comentario" rows="2" maxlength="500" placeholder="Opcional" onchange="guardarTransp(${g.id}, 'comentario', this.value)">${esc(g.comentario || '')}</textarea></label></div>`;
   }
   function pintarTransp(id) {
     const g = rutaDe(id), caja = document.querySelector(`[data-transp="${id}"]`); if (!g || !caja) return;
@@ -430,13 +434,15 @@
       const el = caja.querySelector(`[data-c=${c}]`); el.classList.toggle('pide', !v);
       if (c !== 'proveedor' && el !== document.activeElement) el.value = v || '';
     }
-    const fl = caja.querySelector('[data-c=flete]'); if (fl !== document.activeElement) fl.value = monto(g.valorFlete);
+    for (const [c, v] of [['flete', monto(g.valorFlete)], ['cuadrilla', monto(g.valorCuadrilla)], ['comentario', g.comentario || '']]) {
+      const el = caja.querySelector(`[data-c=${c}]`); if (el !== document.activeElement) el.value = v;
+    }
   }
   // Los guardados van en fila: finalizar, imprimir y recargar esperan al último.
   function guardarTransp(id, campo, valor) {
     guardando = guardando.then(async () => {
       const g = rutaDe(id); if (!g) return;
-      try { const r = await enviar(`/api/rutas-locales/rutas/${id}/transporte`, 'PUT', { [campo]: valor }); delete r.ok; Object.assign(g, r); if (campo !== 'flete') g.corregida = true; }
+      try { const r = await enviar(`/api/rutas-locales/rutas/${id}/transporte`, 'PUT', { [campo]: valor }); delete r.ok; Object.assign(g, r); if (!['flete', 'cuadrilla', 'comentario'].includes(campo)) g.corregida = true; }
       catch (e) { toast(e.message, true); }
       pintarTransp(id);
     });
@@ -448,8 +454,9 @@
     const falta = g ? [['proveedor', g.proveedorCodigo], ['placa', g.placa], ['nombre del piloto', g.piloto]].filter(x => !x[1]).map(x => x[0]) : [];
     if (falta.length) { toast('Para finalizar la ruta falta: ' + falta.join(', '), true); const el = document.querySelector(`[data-transp="${idGrupo}"] .pide`); if (el) el.focus(); return; }
     const sinFecha = g && !g.fechaPlan ? '\n\nNo tiene día de salida.' : '';
-    const sinFlete = g && g.valorFlete == null ? '\n\nNo tiene valor del flete.' : '';
-    if (!confirm(`¿Finalizar la ruta ${g ? nombreRuta(g) : ''}?\n\nSale del tablero y ya no se podrán cambiar sus pedidos, proveedor, valor del flete, placa ni piloto. La encuentras en "Rutas finalizadas".${sinFecha}${sinFlete}`)) return;
+    const sinMonto = g ? [['valor del flete', g.valorFlete], ['valor de cuadrillas', g.valorCuadrilla]].filter(x => x[1] == null).map(x => x[0]) : [];
+    const sinFlete = sinMonto.length ? `\n\nNo tiene ${sinMonto.join(' ni ')}.` : '';
+    if (!confirm(`¿Finalizar la ruta ${g ? nombreRuta(g) : ''}?\n\nSale del tablero y ya no se podrán cambiar sus pedidos, proveedor, montos, placa, piloto ni comentarios. La encuentras en "Rutas finalizadas".${sinFecha}${sinFlete}`)) return;
     try { const r = await enviar(`/api/rutas-locales/rutas/${idGrupo}/finalizar`, 'POST'); toast(`Ruta ${r.codigo} finalizada`); }
     catch (e) { toast(e.message, true); }
     cargar(true);

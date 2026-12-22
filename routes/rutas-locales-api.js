@@ -234,7 +234,7 @@ router.get('/pedido/:ov', requireRutasLocales, async (req, res) => {
 // ══════════════════════════════════════════
 // Planificación rápida: rutas de la tienda (futuros cuadros de ruta)
 // ══════════════════════════════════════════
-function transporteDe(f) { return { proveedorCodigo: f.ProveedorCodigo || null, proveedorNombre: f.ProveedorNombre || null, placa: f.Placa || null, piloto: f.Piloto || null, valorFlete: f.ValorFlete == null ? null : Number(f.ValorFlete) }; }
+function transporteDe(f) { return { proveedorCodigo: f.ProveedorCodigo || null, proveedorNombre: f.ProveedorNombre || null, placa: f.Placa || null, piloto: f.Piloto || null, valorFlete: f.ValorFlete == null ? null : Number(f.ValorFlete), valorCuadrilla: f.ValorCuadrilla == null ? null : Number(f.ValorCuadrilla), comentario: f.Notas || null }; }
 function usuarioDe(req) { const u = req.session.user; return String(u.nombre || u.nombreUsuario || 'Sistema').slice(0, 100); }
 function listaOV(v) {
     const ovs = [...new Set((Array.isArray(v) ? v : []).map(n => parseInt(n)).filter(n => Number.isInteger(n) && n > 0))];
@@ -269,7 +269,7 @@ async function rutaEditable(pool, req, estados = ['Borrador']) {
     const id = parseInt(req.params.id);
     if (!id) { const e = new Error('Ruta inválida'); e.status = 400; throw e; }
     const r = await pool.request().input('id', sql.Int, id)
-        .query(`SELECT ID_Ruta, ID_Centro, WhsCode, Nombre, Estado, ProveedorCodigo, ProveedorNombre, Placa, Piloto, ValorFlete,
+        .query(`SELECT ID_Ruta, ID_Centro, WhsCode, Nombre, Estado, ProveedorCodigo, ProveedorNombre, Placa, Piloto, ValorFlete, ValorCuadrilla, Notas,
                        (SELECT MAX(q.Error) FROM dbo.CuadroEdicionCola q WHERE q.RouteNumber = ${RN_LOCAL} - ID_Ruta AND q.Accion = 'CREATE' AND q.Estado = 'error') AS SapError
                 FROM dbo.RutaLocal WHERE ID_Ruta = @id`);
     const g = r.recordset[0];
@@ -324,7 +324,7 @@ router.get('/rutas', requireRutasLocales, async (req, res) => {
         const tienda = await tiendaValidada(pool, req);
         const r = await pool.request().input('c', sql.Int, tienda.id).query(`
             SELECT g.ID_Ruta, g.Codigo, g.Numero, g.Nombre, g.Estado, g.FechaPlan, g.CreadoPor, g.FechaCreacion,
-                   g.ProveedorCodigo, g.ProveedorNombre, g.Placa, g.Piloto, g.ValorFlete,
+                   g.ProveedorCodigo, g.ProveedorNombre, g.Placa, g.Piloto, g.ValorFlete, g.ValorCuadrilla, g.Notas,
                    gp.OV, gp.Orden, gp.Cliente, gp.Kg, gp.Lineas, gp.FechaEntrega
             FROM dbo.RutaLocal g
             LEFT JOIN dbo.RutaLocalPedido gp ON gp.ID_Ruta = g.ID_Ruta AND gp.FechaQuitado IS NULL
@@ -444,7 +444,7 @@ router.get('/rutas-finalizadas', requireRutasLocales, async (req, res) => {
                        OR (@ov IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.RutaLocalPedido x WHERE x.ID_Ruta = g.ID_Ruta AND x.FechaQuitado IS NULL AND x.OV = @ov)))
                 ORDER BY g.FechaFinalizacion DESC, g.ID_Ruta DESC)
             SELECT g.ID_Ruta, g.Codigo, g.Nombre, g.Estado, g.FechaPlan, g.FinalizadoPor, g.FechaFinalizacion,
-                   g.ProveedorCodigo, g.ProveedorNombre, g.Placa, g.Piloto, g.ValorFlete, g.CuadroDocNum,
+                   g.ProveedorCodigo, g.ProveedorNombre, g.Placa, g.Piloto, g.ValorFlete, g.ValorCuadrilla, g.Notas, g.CuadroDocNum,
                    (SELECT MAX(q.Error) FROM dbo.CuadroEdicionCola q WHERE q.RouteNumber = ${RN_LOCAL} - g.ID_Ruta AND q.Accion = 'CREATE' AND q.Estado = 'error') AS SapError,
                    gp.OV, gp.Orden, gp.Cliente, gp.Kg, gp.Lineas
             FROM sel JOIN dbo.RutaLocal g ON g.ID_Ruta = sel.ID_Ruta
@@ -538,8 +538,8 @@ router.put('/admin/proveedores/:codigo', requireAdminRL, async (req, res) => {
     } catch (err) { fallo(res, err, 'PUT /admin/proveedores/:codigo'); }
 });
 
-// PUT /api/rutas-locales/rutas/:id/transporte — { proveedor?, placa?, piloto?, flete? } solo cambia lo
-// que viene. El valor del flete (quetzales) es opcional y no pasa a SAP. Una ruta finalizada queda cerrada: solo se abre si le falta algún dato (las de antes de pedir
+// PUT /api/rutas-locales/rutas/:id/transporte — { proveedor?, placa?, piloto?, flete?, cuadrilla?, comentario? }
+// solo cambia lo que viene. Flete y cuadrilla (quetzales) y el comentario (RutaLocal.Notas) son opcionales y no pasan a SAP. Una ruta finalizada queda cerrada: solo se abre si le falta algún dato (las de antes de pedir
 // el transporte) o si SAP la rechazó (SapError), y ahí el dato no puede quedar vacío.
 // Con el cuadro ya creado en SAP (Estado = 'Cuadro') no se cambia aquí: se corrige en SAP.
 router.put('/rutas/:id/transporte', requireRutasLocales, async (req, res) => {
@@ -549,7 +549,7 @@ router.put('/rutas/:id/transporte', requireRutasLocales, async (req, res) => {
         const b = req.body || {};
         const t = transporteDe(g);
         if (g.Estado === 'Finalizada' && t.proveedorCodigo && t.placa && t.piloto && !g.SapError)
-            return res.status(409).json({ error: 'La ruta ya está finalizada: su proveedor, placa, piloto y valor del flete no se pueden cambiar' });
+            return res.status(409).json({ error: 'La ruta ya está finalizada: su proveedor, placa, piloto, montos y comentario no se pueden cambiar' });
         const texto = v => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
         if (b.proveedor !== undefined && texto(b.proveedor) !== (t.proveedorCodigo || '')) {
             const cod = texto(b.proveedor);
@@ -567,14 +567,25 @@ router.put('/rutas/:id/transporte', requireRutasLocales, async (req, res) => {
             if (v.length > 50) return res.status(400).json({ error: 'El nombre del piloto admite hasta 50 letras' });
             t.piloto = v || null;
         }
-        if (b.flete !== undefined) {
-            const v = texto(b.flete).replace(/^Q\.?\s*/i, '');   // '1250', '1,250.50' o 'Q 1,250.50'
-            if (v && !/^(\d{1,3}(,\d{3})+|\d+)(\.\d{1,2})?$/.test(v)) return res.status(400).json({ error: 'El valor del flete debe ser un monto, por ejemplo 1250.50' });
+        // Montos en quetzales: '1250', '1,250.50' o 'Q 1,250.50'; vacío = sin dato.
+        const monto = (valor, nombre) => {
+            const v = texto(valor).replace(/^Q\.?\s*/i, '');
+            if (v && !/^(\d{1,3}(,\d{3})+|\d+)(\.\d{1,2})?$/.test(v)) { const e = new Error(`El valor ${nombre} debe ser un monto, por ejemplo 1250.50`); e.status = 400; throw e; }
             const n = v ? Number(v.replace(/,/g, '')) : null;
-            if (n > 999999.99) return res.status(400).json({ error: 'El valor del flete es demasiado alto' });
-            t.valorFlete = n;
+            if (n > 999999.99) { const e = new Error(`El valor ${nombre} es demasiado alto`); e.status = 400; throw e; }
+            return n;
+        };
+        try {
+            if (b.flete !== undefined) t.valorFlete = monto(b.flete, 'del flete');
+            if (b.cuadrilla !== undefined) t.valorCuadrilla = monto(b.cuadrilla, 'de cuadrillas');
+        } catch (e) { return res.status(400).json({ error: e.message }); }
+        if (b.comentario !== undefined) {
+            const v = String(b.comentario == null ? '' : b.comentario).replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ').trim();
+            if (v.length > 500) return res.status(400).json({ error: 'El comentario admite hasta 500 caracteres' });
+            t.comentario = v || null;
         }
-        const cambia = { proveedor: b.proveedor !== undefined, placa: b.placa !== undefined, piloto: b.piloto !== undefined, flete: b.flete !== undefined };
+        const cambia = { proveedor: b.proveedor !== undefined, placa: b.placa !== undefined, piloto: b.piloto !== undefined, flete: b.flete !== undefined,
+                         cuadrilla: b.cuadrilla !== undefined, comentario: b.comentario !== undefined };
         if (g.Estado === 'Finalizada' && ((cambia.proveedor && !t.proveedorCodigo) || (cambia.placa && !t.placa) || (cambia.piloto && !t.piloto)))
             return res.status(400).json({ error: 'La ruta ya está finalizada: el dato se puede cambiar, no borrar' });
         // Cada campo se guarda por separado: dos guardados seguidos no se pisan entre sí.
@@ -583,14 +594,18 @@ router.put('/rutas/:id/transporte', requireRutasLocales, async (req, res) => {
             .input('c2', sql.Bit, cambia.placa ? 1 : 0).input('pl', sql.NVarChar(20), t.placa)
             .input('c3', sql.Bit, cambia.piloto ? 1 : 0).input('pi', sql.NVarChar(50), t.piloto)
             .input('c4', sql.Bit, cambia.flete ? 1 : 0).input('vf', sql.Decimal(12, 2), t.valorFlete)
+            .input('c5', sql.Bit, cambia.cuadrilla ? 1 : 0).input('vc', sql.Decimal(12, 2), t.valorCuadrilla)
+            .input('c6', sql.Bit, cambia.comentario ? 1 : 0).input('co', sql.NVarChar(500), t.comentario)
             .query(`UPDATE dbo.RutaLocal SET
                         ProveedorCodigo = CASE WHEN @c1 = 1 THEN @cc ELSE ProveedorCodigo END,
                         ProveedorNombre = CASE WHEN @c1 = 1 THEN @pn ELSE ProveedorNombre END,
                         Placa = CASE WHEN @c2 = 1 THEN @pl ELSE Placa END,
                         Piloto = CASE WHEN @c3 = 1 THEN @pi ELSE Piloto END,
                         ValorFlete = CASE WHEN @c4 = 1 THEN @vf ELSE ValorFlete END,
+                        ValorCuadrilla = CASE WHEN @c5 = 1 THEN @vc ELSE ValorCuadrilla END,
+                        Notas = CASE WHEN @c6 = 1 THEN @co ELSE Notas END,
                         ModificadoPor = @u, FechaModificacion = GETDATE()
-                    OUTPUT INSERTED.ProveedorCodigo, INSERTED.ProveedorNombre, INSERTED.Placa, INSERTED.Piloto, INSERTED.ValorFlete
+                    OUTPUT INSERTED.ProveedorCodigo, INSERTED.ProveedorNombre, INSERTED.Placa, INSERTED.Piloto, INSERTED.ValorFlete, INSERTED.ValorCuadrilla, INSERTED.Notas
                     WHERE ID_Ruta = @id AND Estado = '${g.Estado}'`);
         if (!r.recordset.length) return res.status(409).json({ error: 'La ruta cambió de estado. Actualiza la pantalla.' });
         // Una ruta finalizada antes de pedir el transporte entra a la cola al completar su último dato.
