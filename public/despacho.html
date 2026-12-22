@@ -771,8 +771,6 @@
         .prod-row.no-pick { background: #fff4f2; }
         .prod-row.no-pick .prod-name { color: #8e1d1d; }
         .prod-icon.no-pick, .prod-qty.no-pick { color: #c62828; }
-        .pend-tag { flex-shrink: 0; font-size: 0.6rem; font-weight: 800; letter-spacing: 0.02em; color: #fff; background: #c62828; border-radius: 4px; padding: 0.05rem 0.35rem; }
-        .pend-tag.parcial { background: #e65100; }
         .doc-card.con-pendientes { border-left: 4px solid #e65100; }
         .doc-pend { color: #c62828; font-weight: 700; }
 
@@ -1550,17 +1548,13 @@
                     const noPick = pendSap > 0;
                     const pDone = p.Estado === 'Finalizado' && !noPick;
                     const qty = pickedQ + '/' + totalQ;
-                    const tag = !noPick ? '' : pickedQ === 0
-                        ? '<span class="pend-tag" title="Sigue abierto en SAP: no se pickeó">NO PICKEADO</span>'
-                        : `<span class="pend-tag parcial" title="Sigue abierto en SAP: faltaron ${formatNum(pendSap)}">FALTAN ${formatNum(pendSap)}</span>`;
                     return `
                         <div class="prod-row ${p.Verificado ? 'verificado' : ''} ${noPick ? 'no-pick' : ''}">
                             <div class="prod-icon ${noPick ? 'no-pick' : pDone ? 'done' : 'pending'}">
                                 <i class="bi bi-${noPick ? 'exclamation-triangle-fill' : pDone ? 'check-circle-fill' : 'circle'}"></i>
                             </div>
                             <div class="prod-name" title="${esc(p.ProductName || '')}">${esc(p.Product)} — ${esc(p.ProductName || '')}</div>
-                            ${tag}
-                            <div class="prod-qty ${noPick ? 'no-pick' : pDone ? 'done' : ''}">${qty}</div>
+                            <div class="prod-qty ${noPick ? 'no-pick' : pDone ? 'done' : ''}"${noPick ? ` title="Sigue abierto en SAP: faltaron ${formatNum(pendSap)}"` : ''}>${qty}</div>
                             <label class="qc-check" title="Verificar (control de calidad)">
                                 <input type="checkbox" ${p.Verificado ? 'checked' : ''} data-op="${idOrderPicking}" data-prod="${esc(p.Product)}" onchange="verificarLineaOrder(this)">
                                 <span></span>
