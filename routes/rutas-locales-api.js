@@ -303,6 +303,73 @@ async function agregarARuta(pool, tx, ruta, ovs, req) {
         }
     }
 }
+// ── Pedidos ya facturados ──
+// Al facturarse, la OV se cierra en SAP y sale del backlog. La tienda la agrega a mano por su
+// número, sea de la bodega que sea. Peso y líneas: lo facturado (en una OV cerrada OpenQty es 0).
+// El gasto va al centro de costo de la sucursal de la OV, igual que en los demás pedidos
+// (vw_ComplementoLineas): sin centro de costo no se acepta.
+// Devuelve el pedido con `bloqueo` (por qué no se puede agregar, o null) y `avisos`.
+async function facturadoDe(pool, tienda, valor) {
+    const texto = String(valor == null ? '' : valor).trim();
+    const ov = /^\d{1,10}$/.test(texto) ? parseInt(texto) : 0;
+    if (!ov || ov > 2147483647) { const e = new Error('Escribe el número de la OV'); e.status = 400; throw e; }
+    const db = getSapDb(PAIS);
+    const [filas, cuadros, rutas] = await Promise.all([
+        openQuery(pool, `
+            SELECT r.DocNum, r.DocDueDate, r.CANCELED, r.DocStatus, r.U_Estado2, r.TrnspCode, h.TrnspName, r.CardCode, r.CardName,
+                   r.U_Celular AS Celular, CAST(r.Address2 AS nvarchar(400)) AS Direccion, r.U_SF_MUNI AS Municipio,
+                   r.U_SUCURSAL AS Sucursal, s.Name AS SucursalNombre,
+                   (SELECT TOP 1 x.U_CCosto FROM ${db}.dbo.[@SUCURSAL_CCOSTO] x WITH (NOLOCK) WHERE x.Name = r.U_SUCURSAL) AS CentroCosto,
+                   CASE WHEN EXISTS (SELECT 1 FROM ${db}.dbo.RDR1 a WITH (NOLOCK) JOIN ${db}.dbo.OITM ai WITH (NOLOCK) ON ai.ItemCode = a.ItemCode AND ai.InvntItem = 'Y'
+                                     WHERE a.DocEntry = r.DocEntry AND a.LineStatus = 'O' AND a.WhsCode = '${tienda.codigo}') THEN 1 ELSE 0 END AS AbiertaAqui,
+                   d.Kg, d.Lineas, d.Bodega, d.Bodegas, w.WhsName AS BodegaNombre, d.Factura, d.Facturas, d.FechaFactura
+            FROM ${db}.dbo.ORDR r WITH (NOLOCK)
+            LEFT JOIN ${db}.dbo.OSHP h WITH (NOLOCK) ON h.TrnspCode = r.TrnspCode
+            LEFT JOIN ${db}.dbo.[@SUCURSAL] s WITH (NOLOCK) ON s.Code = r.U_SUCURSAL
+            OUTER APPLY (SELECT SUM(l.Quantity * ISNULL(i.SWeight1, 0)) AS Kg, COUNT(*) AS Lineas, MIN(l.WhsCode) AS Bodega, COUNT(DISTINCT l.WhsCode) AS Bodegas,
+                                MAX(f.DocNum) AS Factura, COUNT(DISTINCT f.DocEntry) AS Facturas, MAX(f.DocDate) AS FechaFactura
+                         FROM ${db}.dbo.DLN1 l WITH (NOLOCK)
+                         JOIN ${db}.dbo.INV1 v WITH (NOLOCK) ON v.BaseType = 15 AND v.BaseEntry = l.DocEntry AND v.BaseLine = l.LineNum
+                         JOIN ${db}.dbo.OINV f WITH (NOLOCK) ON f.DocEntry = v.DocEntry AND f.CANCELED = 'N'
+                         JOIN ${db}.dbo.OITM i WITH (NOLOCK) ON i.ItemCode = l.ItemCode AND i.InvntItem = 'Y'
+                         WHERE l.BaseType = 17 AND l.BaseEntry = r.DocEntry) d
+            LEFT JOIN ${db}.dbo.OWHS w WITH (NOLOCK) ON w.WhsCode = d.Bodega
+            WHERE r.DocNum = ${ov}`),
+        openQuery(pool, `
+            SELECT e.DocNum, e.U_Almacen_origen AS Almacen FROM ${db}.dbo.[@CUADRO_RUTA_D] d WITH (NOLOCK)
+            JOIN ${db}.dbo.[@CUADRO_RUTA_E] e WITH (NOLOCK) ON e.DocEntry = d.DocEntry
+            WHERE d.U_No_OV = '${ov}' AND d.U_Tipo_Documento = 'OV' AND ISNULL(e.Canceled, 'N') <> 'Y'`),
+        pool.request().input('ov', sql.Int, ov).query(`
+            SELECT g.Codigo FROM dbo.RutaLocalPedido p JOIN dbo.RutaLocal g ON g.ID_Ruta = p.ID_Ruta
+            WHERE p.OV = @ov AND p.FechaQuitado IS NULL AND g.Estado <> 'Anulada'`)
+    ]);
+    const f = filas.find(x => x.CANCELED === 'N') || filas[0];
+    if (!f) { const e = new Error(`La OV ${ov} no existe en SAP`); e.status = 404; throw e; }
+    const kg = Math.round((Number(f.Kg) || 0) * 100) / 100;
+    const propios = cuadros.filter(c => String(c.Almacen || '').trim() === tienda.codigo), otros = cuadros.filter(c => !propios.includes(c));
+    let bloqueo = null;
+    if (f.CANCELED !== 'N') bloqueo = 'La OV está cancelada en SAP';
+    else if (rutas.recordset.length) bloqueo = 'Ya está en la ruta ' + rutas.recordset.map(x => x.Codigo).join(', ');
+    else if (propios.length) bloqueo = 'Ya está en el cuadro ' + propios.map(c => c.DocNum).join(', ') + ' de esta tienda';
+    else if (f.U_Estado2 !== '03') bloqueo = 'La OV no está en Preparación en SAP';
+    else if (f.AbiertaAqui && f.DocStatus === 'O' && FORMAS[f.TrnspCode]) bloqueo = 'Todavía está pendiente en esta tienda: agrégala desde la lista de pedidos';
+    else if (!f.Factura) bloqueo = 'La OV todavía no está facturada';
+    else if (!f.CentroCosto) bloqueo = `La sucursal ${f.SucursalNombre || f.Sucursal || 'de la OV'} no tiene centro de costo en SAP`;
+    else if (!(kg > 0)) bloqueo = 'Lo facturado no tiene peso en SAP';
+    const avisos = [];
+    const bodega = String(f.Bodega || '').trim();
+    if (f.Factura && (bodega !== tienda.codigo || f.Bodegas > 1)) avisos.push(f.Bodegas > 1 ? 'Se facturó desde varias bodegas' : `Se facturó desde otra bodega: ${bodega} ${f.BodegaNombre || ''}`.trim());
+    if (otros.length) avisos.push('Ya viajó en el cuadro ' + otros.map(c => `${c.DocNum} (bodega ${String(c.Almacen || '—').trim()})`).join(', '));
+    if (f.Factura && f.DocStatus === 'O') avisos.push('Tiene líneas sin facturar: solo se cuenta el peso facturado');
+    return {
+        ov: f.DocNum, clienteCodigo: f.CardCode, cliente: f.CardName, telefono: telefonoOV(f.Celular),
+        direccion: f.Direccion ? String(f.Direccion).replace(/[\r\n]+/g, ' ').trim() : null, municipio: f.Municipio || null,
+        forma: FORMAS[f.TrnspCode] || f.TrnspName || null, fechaEntrega: f.DocDueDate,
+        sucursalNombre: f.SucursalNombre || f.Sucursal || null, centroCosto: f.CentroCosto || null,
+        factura: f.Factura || null, facturas: f.Facturas || 0, fechaFactura: f.FechaFactura || null,
+        bodega: bodega || null, bodegaNombre: f.BodegaNombre || null, kg, lineas: f.Lineas || 0, bloqueo, avisos
+    };
+}
 // Prefijo de la tienda para el código de sus rutas (CentroDistribucion.Prefijo). Sin prefijo
 // cargado, 'T' + almacén (T09) para no bloquear la operación.
 async function prefijoDe(pool, tienda) {
@@ -325,7 +392,7 @@ router.get('/rutas', requireRutasLocales, async (req, res) => {
         const r = await pool.request().input('c', sql.Int, tienda.id).query(`
             SELECT g.ID_Ruta, g.Codigo, g.Numero, g.Nombre, g.Estado, g.FechaPlan, g.CreadoPor, g.FechaCreacion,
                    g.ProveedorCodigo, g.ProveedorNombre, g.Placa, g.Piloto, g.ValorFlete, g.ValorCuadrilla, g.Notas,
-                   gp.OV, gp.Orden, gp.Cliente, gp.Kg, gp.Lineas, gp.FechaEntrega
+                   gp.OV, gp.Orden, gp.Cliente, gp.Kg, gp.Lineas, gp.FechaEntrega, gp.Factura, gp.BodegaOrigen
             FROM dbo.RutaLocal g
             LEFT JOIN dbo.RutaLocalPedido gp ON gp.ID_Ruta = g.ID_Ruta AND gp.FechaQuitado IS NULL
             WHERE g.ID_Centro = @c AND g.Estado = 'Borrador'
@@ -334,7 +401,7 @@ router.get('/rutas', requireRutasLocales, async (req, res) => {
         for (const f of r.recordset) {
             let g = rutas.find(x => x.id === f.ID_Ruta);
             if (!g) { g = { id: f.ID_Ruta, codigo: f.Codigo, numero: f.Numero, nombre: f.Nombre, estado: f.Estado, fechaPlan: f.FechaPlan, creadoPor: f.CreadoPor, creado: f.FechaCreacion, ...transporteDe(f), pedidos: [] }; rutas.push(g); }
-            if (f.OV) g.pedidos.push({ ov: f.OV, orden: f.Orden, cliente: f.Cliente, kg: Number(f.Kg) || 0, lineas: f.Lineas, fechaEntrega: f.FechaEntrega });
+            if (f.OV) g.pedidos.push({ ov: f.OV, orden: f.Orden, cliente: f.Cliente, kg: Number(f.Kg) || 0, lineas: f.Lineas, fechaEntrega: f.FechaEntrega, factura: f.Factura || null, bodegaOrigen: f.BodegaOrigen || null });
         }
         res.json({ bodega: tienda.codigo, rutas });
     } catch (err) { fallo(res, err, 'GET /rutas'); }
@@ -383,6 +450,47 @@ router.post('/rutas/:id/pedidos', requireRutasLocales, async (req, res) => {
         });
         res.json({ ok: true });
     } catch (err) { fallo(res, err, 'POST /rutas/:id/pedidos'); }
+});
+
+// GET /api/rutas-locales/facturado/:ov?bodega=09 — vista previa de un pedido ya facturado
+router.get('/facturado/:ov', requireRutasLocales, async (req, res) => {
+    try {
+        const pool = getPool();
+        const tienda = await tiendaValidada(pool, req);
+        res.json({ pedido: await facturadoDe(pool, tienda, req.params.ov) });
+    } catch (err) { fallo(res, err, 'GET /facturado/:ov'); }
+});
+
+// POST /api/rutas-locales/rutas/:id/facturado — { ov } agrega un pedido ya facturado a la ruta
+router.post('/rutas/:id/facturado', requireRutasLocales, async (req, res) => {
+    try {
+        const pool = getPool();
+        const g = await rutaEditable(pool, req);
+        const p = await facturadoDe(pool, g.tienda, req.body && req.body.ov);
+        if (p.bloqueo) return res.status(409).json({ error: `OV ${p.ov}: ${p.bloqueo}` });
+        const r = await enTransaccion(pool, async (tx) => {
+            // Se revisa de nuevo dentro de la transacción: ni otra tienda la tomó ni la ruta se finalizó mientras tanto.
+            const x = await new sql.Request(tx)
+                .input('g', sql.Int, g.ID_Ruta).input('c', sql.Int, g.ID_Centro).input('ov', sql.Int, p.ov)
+                .input('cli', sql.NVarChar(150), String(p.cliente || '').slice(0, 150)).input('kg', sql.Decimal(18, 2), p.kg)
+                .input('lin', sql.Int, p.lineas).input('fe', sql.Date, fechaSQL(p.fechaEntrega)).input('u', sql.NVarChar(100), usuarioDe(req))
+                .input('fac', sql.Int, p.factura).input('bo', sql.NVarChar(10), p.bodega)
+                .query(`INSERT INTO dbo.RutaLocalPedido (ID_Ruta, ID_Centro, OV, Orden, Cliente, Kg, Lineas, FechaEntrega, AgregadoPor, Factura, BodegaOrigen)
+                        OUTPUT INSERTED.OV
+                        SELECT @g, @c, @ov, ISNULL((SELECT MAX(Orden) FROM dbo.RutaLocalPedido WHERE ID_Ruta = @g AND FechaQuitado IS NULL), 0) + 1, @cli, @kg, @lin, @fe, @u, @fac, @bo
+                        FROM dbo.RutaLocal r WITH (UPDLOCK, HOLDLOCK)
+                        WHERE r.ID_Ruta = @g AND r.Estado = 'Borrador'
+                          AND NOT EXISTS (SELECT 1 FROM dbo.RutaLocalPedido x WITH (UPDLOCK, HOLDLOCK) WHERE x.OV = @ov AND x.FechaQuitado IS NULL)`);
+            if (x.recordset.length) await new sql.Request(tx).input('id', sql.Int, g.ID_Ruta).input('u', sql.NVarChar(100), usuarioDe(req))
+                .query(`UPDATE dbo.RutaLocal SET ModificadoPor = @u, FechaModificacion = GETDATE() WHERE ID_Ruta = @id`);
+            return x;
+        });
+        if (!r.recordset.length) return res.status(409).json({ error: `La OV ${p.ov} ya está en otra ruta o la ruta ya no está en armado. Actualiza la pantalla.` });
+        res.json({ ok: true, ov: p.ov });
+    } catch (err) {
+        if (err.number === 2601 || err.number === 2627) return res.status(409).json({ error: 'Ese pedido ya está en otra ruta. Actualiza la pantalla.' });
+        fallo(res, err, 'POST /rutas/:id/facturado');
+    }
 });
 
 // DELETE /api/rutas-locales/rutas/:id/pedidos/:ov — saca un pedido de la ruta (vuelve al backlog)
@@ -446,7 +554,7 @@ router.get('/rutas-finalizadas', requireRutasLocales, async (req, res) => {
             SELECT g.ID_Ruta, g.Codigo, g.Nombre, g.Estado, g.FechaPlan, g.FinalizadoPor, g.FechaFinalizacion,
                    g.ProveedorCodigo, g.ProveedorNombre, g.Placa, g.Piloto, g.ValorFlete, g.ValorCuadrilla, g.Notas, g.CuadroDocNum,
                    (SELECT MAX(q.Error) FROM dbo.CuadroEdicionCola q WHERE q.RouteNumber = ${RN_LOCAL} - g.ID_Ruta AND q.Accion = 'CREATE' AND q.Estado = 'error') AS SapError,
-                   gp.OV, gp.Orden, gp.Cliente, gp.Kg, gp.Lineas
+                   gp.OV, gp.Orden, gp.Cliente, gp.Kg, gp.Lineas, gp.Factura
             FROM sel JOIN dbo.RutaLocal g ON g.ID_Ruta = sel.ID_Ruta
             LEFT JOIN dbo.RutaLocalPedido gp ON gp.ID_Ruta = g.ID_Ruta AND gp.FechaQuitado IS NULL
             ORDER BY g.FechaFinalizacion DESC, g.ID_Ruta DESC, gp.Orden`);
@@ -454,7 +562,7 @@ router.get('/rutas-finalizadas', requireRutasLocales, async (req, res) => {
         for (const f of r.recordset) {
             let g = rutas.find(x => x.id === f.ID_Ruta);
             if (!g) { g = { id: f.ID_Ruta, codigo: f.Codigo, nombre: f.Nombre, estado: f.Estado, fechaPlan: f.FechaPlan, finalizadoPor: f.FinalizadoPor, finalizada: f.FechaFinalizacion, cuadro: f.CuadroDocNum || null, sapError: f.SapError || null, ...transporteDe(f), pedidos: [] }; rutas.push(g); }
-            if (f.OV) g.pedidos.push({ ov: f.OV, cliente: f.Cliente, kg: Number(f.Kg) || 0, lineas: f.Lineas });
+            if (f.OV) g.pedidos.push({ ov: f.OV, cliente: f.Cliente, kg: Number(f.Kg) || 0, lineas: f.Lineas, factura: f.Factura || null });
         }
         res.json({ bodega: tienda.codigo, rutas });
     } catch (err) { fallo(res, err, 'GET /rutas-finalizadas'); }
@@ -631,7 +739,7 @@ router.get('/rutas/:id/imprimir', requireRutasLocales, async (req, res) => {
         if (!g || g.Estado === 'Anulada') return res.status(404).json({ error: 'Ruta no encontrada' });
         await tiendaValidada(pool, req, g.WhsCode);
         const ped = await pool.request().input('id', sql.Int, id).query(`
-            SELECT OV, Orden, Cliente, Kg, Lineas, FechaEntrega FROM dbo.RutaLocalPedido
+            SELECT OV, Orden, Cliente, Kg, Lineas, FechaEntrega, Factura FROM dbo.RutaLocalPedido
             WHERE ID_Ruta = @id AND FechaQuitado IS NULL ORDER BY Orden`);
         const ovs = ped.recordset.map(x => parseInt(x.OV)).filter(n => Number.isInteger(n) && n > 0);
         let sap = {};
@@ -656,7 +764,7 @@ router.get('/rutas/:id/imprimir', requireRutasLocales, async (req, res) => {
             pedidos: ped.recordset.map(x => {
                 const s = sap[x.OV] || {};
                 return {
-                    ov: x.OV, orden: x.Orden, kg: Number(x.Kg) || 0, lineas: x.Lineas,
+                    ov: x.OV, factura: x.Factura || null, orden: x.Orden, kg: Number(x.Kg) || 0, lineas: x.Lineas,
                     cliente: s.CardName || x.Cliente, clienteCodigo: s.CardCode || null,
                     fechaDoc: s.DocDate || null, fechaEntrega: s.DocDueDate || x.FechaEntrega,
                     forma: FORMAS[s.TrnspCode] || null, telefono: telefonoOV(s.Celular),

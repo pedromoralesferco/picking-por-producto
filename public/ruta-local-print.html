@@ -75,7 +75,7 @@
     document.getElementById('tit').textContent = 'Cuadro de Ruta ' + g.codigo + (borrador ? ' (en armado)' : '');
     const filas = P.map((x, i) => `<tr>
         <td class="c">${i + 1}</td>
-        <td><b>${esc(x.ov)}</b>${x.forma ? '<small>' + esc(x.forma) + '</small>' : ''}</td>
+        <td><b>${esc(x.ov)}</b>${x.forma ? '<small>' + esc(x.forma) + '</small>' : ''}${x.factura ? '<small>Factura ' + esc(x.factura) + '</small>' : ''}</td>
         <td>${esc(x.cliente)}${x.clienteCodigo ? '<small>' + esc(x.clienteCodigo) + '</small>' : ''}</td>
         <td>${esc(x.telefono || '')}</td>
         <td class="c">${fecha(x.fechaEntrega)}</td>

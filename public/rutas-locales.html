@@ -96,6 +96,15 @@
   .grupo li .k { color:var(--mut); white-space:nowrap; font-variant-numeric:tabular-nums; }
   .grupo li button { border:none; background:none; color:#b0b4bb; cursor:pointer; font-size:0.95rem; padding:0 0.1rem; } .grupo li button:hover { color:var(--bad); }
   .grupo li.fuera .c { color:var(--bad); }
+  .fac { font-size:0.62rem; font-weight:800; text-transform:uppercase; letter-spacing:0.03em; background:#e6f4ea; color:#1b7a3d; border-radius:5px; padding:0.1rem 0.35rem; white-space:nowrap; }
+  .grupo .mas-fac { width:100%; border:none; border-top:1px solid #f0f1f3; background:none; color:#555; font-family:inherit; font-size:0.76rem; font-weight:700; padding:0.45rem 0.75rem; text-align:left; cursor:pointer; }
+  .grupo .mas-fac:hover { background:#fafbfc; color:#111; }
+  .fac-b { display:flex; gap:0.5rem; margin-bottom:1rem; }
+  .fac-b input { flex:1; min-width:0; border:1px solid #cfd3d8; border-radius:8px; padding:0.6rem 0.7rem; font-family:inherit; font-size:0.95rem; }
+  .fac-b button, .fac-ok { border:none; border-radius:8px; padding:0.6rem 1rem; font-family:inherit; font-size:0.88rem; font-weight:700; cursor:pointer; background:#1f1f1f; color:#fff; }
+  .fac-ok { background:#1f8a4c; width:100%; } .fac-b button:disabled, .fac-ok:disabled { background:#c9cdd2; cursor:not-allowed; }
+  .fac-av { border-radius:8px; padding:0.6rem 0.8rem; font-size:0.84rem; font-weight:600; margin-bottom:0.5rem; background:#fffbf0; color:#8a5a00; }
+  .fac-av.mal { background:#fdecea; color:var(--bad); }
   .grupo-pie { padding:0.4rem 0.75rem 0.55rem; display:flex; justify-content:space-between; align-items:center; font-size:0.72rem; color:#9aa0a8; }
   .grupo-pie button { border:none; background:none; color:#9aa0a8; cursor:pointer; font-size:0.74rem; } .grupo-pie button:hover { color:var(--bad); }
   .grupo-pie .acc { display:flex; align-items:center; gap:0.6rem; }
@@ -379,8 +388,45 @@
     cargar(true);
   }
   async function quitarDeGrupo(idGrupo, ov) {
-    try { await enviar(`/api/rutas-locales/rutas/${idGrupo}/pedidos/${ov}`, 'DELETE'); toast(`OV ${ov} volvió a los pedidos sin ruta`); }
+    const g = grupos.find(x => x.id === idGrupo), facturado = !!(g && g.pedidos.some(x => x.ov === ov && x.factura));
+    try { await enviar(`/api/rutas-locales/rutas/${idGrupo}/pedidos/${ov}`, 'DELETE'); toast(facturado ? `OV ${ov} salió de la ruta` : `OV ${ov} volvió a los pedidos sin ruta`); }
     catch (e) { toast(e.message, true); }
+    cargar(true);
+  }
+  // ── Agregar a la ruta un pedido ya facturado (ya no sale en la lista), por número de OV ──
+  let facN = 0;   // descarta la respuesta de una búsqueda anterior
+  function abrirFacturado(idGrupo) {
+    const g = grupos.find(x => x.id === idGrupo); if (!g) return;
+    facN++;
+    $('dTit').textContent = 'Agregar documento'; $('dSub').textContent = 'Ruta ' + nombreRuta(g);
+    $('dBody').innerHTML = `<form class="fac-b" onsubmit="event.preventDefault(); buscarFacturado(${g.id})">
+        <input id="facOV" inputmode="numeric" maxlength="10" autocomplete="off" placeholder="Número de OV" aria-label="Número de OV"><button id="facBus">Buscar</button></form><div id="facRes"></div>`;
+    $('mask').classList.add('on'); $('panel').classList.add('on'); $('facOV').focus();
+  }
+  async function buscarFacturado(idGrupo) {
+    const ov = $('facOV').value.trim(), n = ++facN;
+    if (!/^\d+$/.test(ov)) { $('facRes').innerHTML = '<div class="fac-av mal">Escribe el número de la OV</div>'; return; }
+    $('facBus').disabled = true; $('facRes').innerHTML = '<div class="vacio">Buscando…</div>';
+    let html;
+    try {
+      const p = (await api(`/api/rutas-locales/facturado/${ov}?bodega=${encodeURIComponent(bodega)}`)).pedido;
+      html = `${p.bloqueo ? `<div class="fac-av mal">${esc(p.bloqueo)}</div>` : ''}${p.avisos.map(a => `<div class="fac-av">${esc(a)}</div>`).join('')}
+        <dl class="datos"><dt>OV</dt><dd>${esc(p.ov)}</dd><dt>Cliente</dt><dd>${esc(p.cliente || '—')}</dd>
+          <dt>Dirección</dt><dd>${esc(p.direccion || '—')}${p.municipio ? '<br><span style="color:#6b7280;font-weight:500">' + esc(p.municipio) + '</span>' : ''}</dd>
+          <dt>Teléfono</dt><dd>${esc(p.telefono || '—')}</dd><dt>Forma de envío</dt><dd>${esc(p.forma || '—')}</dd>
+          <dt>Factura</dt><dd>${p.factura ? esc(p.factura) + (p.facturas > 1 ? ` y ${p.facturas - 1} más` : '') + ' · ' + fecha(p.fechaFactura, true) : '—'}</dd>
+          <dt>Bodega</dt><dd>${esc([p.bodega, p.bodegaNombre].filter(Boolean).join(' · ') || '—')}</dd>
+          <dt>Peso</dt><dd>${num(p.kg)} kg · ${num(p.lineas)} línea${p.lineas === 1 ? "" : "s"}</dd>
+          <dt>Centro de costo</dt><dd>${esc([p.centroCosto, p.sucursalNombre].filter(Boolean).join(' · ') || '—')}</dd></dl>
+        ${p.bloqueo ? '' : `<button class="fac-ok" id="facOk" onclick="agregarFacturado(${idGrupo}, ${p.ov})">Agregar a la ruta</button>`}`;
+    } catch (e) { html = `<div class="fac-av mal">${esc(e.message)}</div>`; }
+    if (n !== facN || !$('facRes')) return;
+    $('facRes').innerHTML = html; $('facBus').disabled = false;
+  }
+  async function agregarFacturado(idGrupo, ov) {
+    $('facOk').disabled = true;
+    try { await enviar(`/api/rutas-locales/rutas/${idGrupo}/facturado`, 'POST', { ov }); toast(`OV ${ov} agregada a la ruta`); cerrarDetalle(); }
+    catch (e) { toast(e.message, true); if ($('facOk')) $('facOk').disabled = false; }
     cargar(true);
   }
   async function deshacerGrupo(idGrupo) {
@@ -476,7 +522,7 @@
         return `<div class="ant"><button onclick="const u=this.nextElementSibling; u.hidden=!u.hidden" aria-label="Ver pedidos de la ruta ${esc(g.codigo)}">
             <div class="t">${esc(g.codigo)}${g.nombre ? ' <span>· ' + esc(g.nombre) + '</span>' : ''}</div>
             <div class="m">${g.pedidos.length} pedidos · ${num(kg)} kg${g.fechaPlan ? ' · sale ' + fecha(g.fechaPlan, true) : ''} · finalizada ${fecha(g.finalizada, true)} por ${esc(g.finalizadoPor || '')}</div></button>
-          <div hidden>${transporteHTML(g)}<ul>${g.pedidos.map(x => `<li><span class="o">${esc(x.ov)}</span><span class="c">${esc(x.cliente || '')}</span><span class="k">${num(x.kg)} kg</span></li>`).join('')}</ul></div>
+          <div hidden>${transporteHTML(g)}<ul>${g.pedidos.map(x => `<li><span class="o">${esc(x.ov)}</span><span class="c">${esc(x.cliente || '')}</span>${x.factura ? '<span class="fac">Facturado</span>' : ''}<span class="k">${num(x.kg)} kg</span></li>`).join('')}</ul></div>
           <div data-sap="${g.id}">${estadoSap(g)}</div>
           <div class="ant-acc"><button class="imp" onclick="imprimirRuta(${g.id})" title="Imprimir el cuadro de ruta"><i class="bi bi-printer"></i> Imprimir cuadro</button></div></div>`;
       }).join('') : `<div class="nada">${q ? 'Ninguna ruta finalizada coincide.' : 'Aún no hay rutas finalizadas.'}</div>`;
@@ -488,11 +534,11 @@
   }
   function pintarGrupos() {
     const enBacklog = Object.fromEntries(pedidos.map(p => [p.ov, p]));
-    const kgTot = grupos.reduce((s, g) => s + g.pedidos.reduce((a, x) => a + (enBacklog[x.ov] ? enBacklog[x.ov].kg : x.kg), 0), 0);
+    const kgTot = grupos.reduce((s, g) => s + g.pedidos.reduce((a, x) => a + (!x.factura && enBacklog[x.ov] ? enBacklog[x.ov].kg : x.kg), 0), 0);
     $('grupos').innerHTML = `
       <div class="grupos-h"><h2><i class="bi bi-signpost-split"></i> Rutas</h2><span class="n">${grupos.length ? grupos.length + ' · ' + num(kgTot / 1000, 1) + ' t' : ''}</span></div>
       ${grupos.map(g => {
-        const filas = g.pedidos.map(x => ({ ...x, vivo: enBacklog[x.ov] }));
+        const filas = g.pedidos.map(x => ({ ...x, vivo: x.factura ? null : enBacklog[x.ov] }));   // facturado: manda lo guardado
         const kg = filas.reduce((s, x) => s + (x.vivo ? x.vivo.kg : x.kg), 0), lin = filas.reduce((s, x) => s + ((x.vivo ? x.vivo.lineas : x.lineas) || 0), 0);
         const fp = g.fechaPlan ? new Date(g.fechaPlan).toISOString().slice(0, 10) : '';
         return `<div class="grupo" data-grupo="${g.id}">
@@ -502,10 +548,11 @@
             <div class="tot"><span><b>${filas.length}</b> pedidos</span><span><b>${num(kg)}</b> kg</span><span>${num(lin)} líneas</span>
               <input type="date" class="fp" value="${fp}" title="Día de salida" aria-label="Día de salida" onchange="editarGrupo(${g.id}, 'fechaPlan', this.value || null)"></div>
           </div>
-          <ul>${filas.map(x => `<li class="${x.vivo ? '' : 'fuera'}" title="${x.vivo ? '' : 'Ya no está en el backlog (entregada o cerrada en SAP)'}">
-              <span class="o">${esc(x.ov)}</span><span class="c">${esc(x.vivo ? x.vivo.cliente : (x.cliente || ''))}${x.vivo ? '' : ' · ya no está en el backlog'}</span>
+          <ul>${filas.map(x => `<li class="${x.vivo || x.factura ? '' : 'fuera'}" title="${x.factura ? 'Factura ' + esc(x.factura) + (x.bodegaOrigen ? ' · bodega ' + esc(x.bodegaOrigen) : '') : x.vivo ? '' : 'Ya no está en el backlog (entregada o cerrada en SAP)'}">
+              <span class="o">${esc(x.ov)}</span><span class="c">${esc(x.vivo ? x.vivo.cliente : (x.cliente || ''))}${x.vivo || x.factura ? '' : ' · ya no está en el backlog'}</span>${x.factura ? '<span class="fac">Facturado</span>' : ''}
               <span class="k">${num(x.vivo ? x.vivo.kg : x.kg)} kg</span>
               <button onclick="quitarDeGrupo(${g.id}, ${x.ov})" title="Sacar de la ruta" aria-label="Sacar OV ${x.ov} de la ruta"><i class="bi bi-x-lg"></i></button></li>`).join('')}</ul>
+          <button class="mas-fac" onclick="abrirFacturado(${g.id})"><i class="bi bi-plus-lg"></i> Agregar documento</button>
           ${transporteHTML(g)}
           <div class="grupo-pie"><span>${esc(g.creadoPor || '')}</span>
             <span class="acc"><button onclick="deshacerGrupo(${g.id})">Deshacer</button>
